@@ -17,6 +17,9 @@ export interface RunResult {
   /** 多区域模式已完成区域数与总数；单区域不填。 */
   zonesDone?: number;
   zonesTotal?: number;
+  /** 手工任务目标完成数与总数；自由演练不填。 */
+  objectivesDone?: number;
+  objectivesTotal?: number;
 }
 
 export interface ScoreBreakdown {
@@ -39,18 +42,32 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
-/** 按救援率、用时、暴露与用错灭火剂给出 0..100 分与 1..3 星。 */
+/** 按救援率、用时、暴露、用错灭火剂与任务目标给出 0..100 分与 1..3 星。 */
 export function scoreRun(result: RunResult): ScoreBreakdown {
   const base = result.total > 0 ? (result.rescued / result.total) * 60 : 0;
   const timeBonus = clamp(30 - result.seconds / 6, 0, 30);
   const exposurePenalty = clamp01(result.peakExposure) * 12;
   const agentPenalty = result.wrongAgent * 6;
-  const score = Math.round(clamp(base + timeBonus - exposurePenalty - agentPenalty, 0, 100));
+  // 任务目标最多加 10 分；自由演练不传目标数据时不参与计算。
+  const objectiveDone =
+    result.objectivesTotal && result.objectivesTotal > 0
+      ? Math.min(result.objectivesDone ?? 0, result.objectivesTotal)
+      : 0;
+  const objectiveBonus =
+    result.objectivesTotal && result.objectivesTotal > 0
+      ? (objectiveDone / result.objectivesTotal) * 10
+      : 0;
+  const score = Math.round(
+    clamp(base + timeBonus + objectiveBonus - exposurePenalty - agentPenalty, 0, 100)
+  );
   const stars: 1 | 2 | 3 = score >= 80 ? 3 : score >= 55 ? 2 : 1;
 
   const reasons = [`救出 ${result.rescued}/${result.total}`];
   if (result.zonesTotal !== undefined && result.zonesTotal > 0) {
     reasons.push(`完成 ${result.zonesDone ?? 0}/${result.zonesTotal} 区域`);
+  }
+  if (result.objectivesTotal !== undefined && result.objectivesTotal > 0) {
+    reasons.push(`完成目标 ${objectiveDone}/${result.objectivesTotal}`);
   }
   let clean = true;
   if (result.lost > 0) {

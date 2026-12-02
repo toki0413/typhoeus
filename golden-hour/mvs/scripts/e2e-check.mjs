@@ -14,15 +14,52 @@ function check(name, ok, detail = '') {
 }
 
 try {
-  await page.goto(`${server.url}building.html?zones=multi&seed=1`, {
+  await page.goto(`${server.url}building.html?mission=welcome-202&zones=multi&seed=1`, {
     waitUntil: 'networkidle0',
     timeout: 30000,
   });
+
+  // 任务开始时先弹课前测；跳过它再验证原有救援流程。
+  await page
+    .waitForFunction(() => document.getElementById('quiz')?.classList.contains('show'), {
+      timeout: 10000,
+    })
+    .catch(() => undefined);
+  const quizVisible = await page.$eval('#quiz', (node) => node.classList.contains('show'));
+  check('任务开始出现课前测', quizVisible);
+  if (quizVisible) {
+    // 每题选第 2 个选项，提交后应看到得分、学习矩阵与“开始演练”。
+    for (let index = 0; index < 5; index += 1) {
+      await page.click(`#quiz [data-question="${index}"] input[value="1"]`);
+    }
+    await page.click('#quiz [data-quiz-action="submit"]');
+    await page.waitForSelector('#quiz .quiz-result .quiz-score', { timeout: 5000 });
+    const preScore = await page.$eval('#quiz .quiz-score', (node) => node.textContent ?? '');
+    check('课前测提交后显示得分', /课前测 \d\/5/.test(preScore), preScore);
+    const matrixCount = (await page.$$('#quiz .quiz-matrix li')).length;
+    check('课前测复盘展示 8 条学习矩阵', matrixCount === 8, String(matrixCount));
+    await page.click('#quiz [data-quiz-action="enter"]');
+    await page.waitForFunction(
+      () => !document.getElementById('quiz')?.classList.contains('show'),
+      { timeout: 5000 }
+    );
+    check('关闭课前测后进入火场', true);
+  }
 
   const chips = await page.$$eval('#zones .zone-chip', (nodes) =>
     nodes.map((node) => node.textContent?.trim() ?? '')
   );
   check('默认显示 5 个救援区域', chips.length === 5, chips.join(' / '));
+
+  const missionValue = await page.$eval('#mission-select', (node) => node.value);
+  check('任务模式加载指定任务', missionValue === 'welcome-202', missionValue);
+  const missionHud = await page.$eval('#hud-mission', (node) => node.textContent ?? '');
+  check('HUD 显示任务进度', missionHud.includes('202 有人'), missionHud);
+  const objectiveRows = await page.$$eval(
+    '#objectives .objective-row',
+    (nodes) => nodes.length
+  );
+  check('任务目标面板渲染 3 条目标', objectiveRows === 3, String(objectiveRows));
 
   const phase = await page.$eval('#hud-phase', (node) => node.textContent ?? '');
   check('阶段为搜救', phase.includes('搜救'), phase);
@@ -58,6 +95,20 @@ try {
   check('保存写入 localStorage', true);
 
   await page.reload({ waitUntil: 'networkidle0' });
+  // 刷新后同样先跳过课前测，才能点击“继续上一局”。
+  await page
+    .waitForFunction(() => document.getElementById('quiz')?.classList.contains('show'), {
+      timeout: 10000,
+    })
+    .catch(() => undefined);
+  if (await page.$eval('#quiz', (node) => node.classList.contains('show'))) {
+    await page.click('#quiz [data-quiz-action="skip"]');
+    await page.waitForFunction(
+      () => !document.getElementById('quiz')?.classList.contains('show'),
+      { timeout: 5000 }
+    );
+  }
+
   await page.waitForFunction(
     () => {
       const button = document.getElementById('continue-btn');
@@ -74,6 +125,33 @@ try {
   );
   const room = await page.$eval('#hud-room', (node) => node.textContent ?? '');
   check('恢复后回到目标房间且保留 1/10', room.includes('room-202-F1'), room);
+
+  // 逐个加载另外两个手工任务，确认任务选择、HUD 与目标面板都接上。
+  for (const [missionId, label] of [
+    ['kitchen-oil', '厨房油锅火'],
+    ['duplex-electric', '跃层配电火'],
+  ]) {
+    await page.goto(`${server.url}building.html?mission=${missionId}&zones=multi&seed=1`, {
+      waitUntil: 'networkidle0',
+      timeout: 30000,
+    });
+    await page
+      .waitForFunction(() => document.getElementById('quiz')?.classList.contains('show'), {
+        timeout: 10000,
+      })
+      .catch(() => undefined);
+    if (await page.$eval('#quiz', (node) => node.classList.contains('show'))) {
+      await page.click('#quiz [data-quiz-action="skip"]');
+    }
+    const value = await page.$eval('#mission-select', (node) => node.value);
+    const hud = await page.$eval('#hud-mission', (node) => node.textContent ?? '');
+    const rows = await page.$$eval('#objectives .objective-row', (nodes) => nodes.length);
+    check(
+      `${label} 可加载`,
+      value === missionId && hud.includes(label) && rows === 4,
+      `${value} / ${hud} / ${rows}`
+    );
+  }
 
   check('无页面级异常', errors.length === 0, errors.join(' | '));
   await screenshot(page, 'e2e-multi');

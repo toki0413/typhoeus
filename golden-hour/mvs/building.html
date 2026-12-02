@@ -57,6 +57,57 @@
         letter-spacing: 0.04em;
         font-weight: 600;
       }
+      .threat-line {
+        margin: 8px 0 0;
+        padding: 8px 10px;
+        border-left: 2px solid var(--danger);
+        background: rgba(224, 106, 74, 0.08);
+        color: var(--muted);
+        font: 12px/1.5 var(--sans);
+      }
+      #objectives {
+        display: grid;
+        gap: 6px;
+        margin: 0 0 10px;
+      }
+      .objective-row {
+        display: flex;
+        gap: 8px;
+        align-items: flex-start;
+        padding: 6px 8px;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        font: 12px/1.45 var(--sans);
+      }
+      .objective-row.done {
+        border-color: rgba(111, 191, 154, 0.45);
+      }
+      .objective-row.active {
+        border-color: rgba(229, 181, 103, 0.55);
+        background: rgba(229, 181, 103, 0.08);
+      }
+      .objective-mark {
+        font-family: var(--mono);
+        color: var(--accent);
+      }
+      .objective-row.done .objective-mark {
+        color: var(--ok);
+      }
+      .objective-body {
+        display: grid;
+        gap: 2px;
+      }
+      .objective-body b {
+        color: var(--ink);
+        font-weight: 600;
+      }
+      .objective-row.done .objective-body b {
+        color: var(--ok);
+      }
+      .objective-body small {
+        color: var(--muted);
+        font: 11px/1.4 var(--sans);
+      }
       .row {
         display: grid;
         grid-template-columns: 58px 1fr;
@@ -469,11 +520,158 @@
         color: var(--muted);
         font: 11px/1.4 var(--mono);
       }
+      #quiz {
+        position: fixed;
+        inset: 0;
+        z-index: 10;
+        display: none;
+        place-items: center;
+        background: rgba(5, 7, 9, 0.72);
+        backdrop-filter: blur(6px);
+      }
+      #quiz.show {
+        display: grid;
+      }
+      .quiz-card {
+        width: min(560px, 92vw);
+        max-height: 88vh;
+        overflow-y: auto;
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 16px;
+        padding: 22px 24px;
+        text-align: left;
+      }
+      .quiz-card h2 {
+        margin: 0 0 6px;
+        font-size: 20px;
+      }
+      .quiz-card h2:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 3px;
+      }
+      .quiz-card > p {
+        color: var(--muted);
+        font: 13px/1.6 var(--sans);
+        margin: 0 0 14px;
+      }
+      .quiz-q {
+        margin: 0 0 12px;
+        padding: 10px 12px;
+        border: 1px solid var(--line);
+        border-radius: 10px;
+      }
+      .quiz-q legend {
+        padding: 0 4px;
+        font: 13px/1.5 var(--sans);
+        color: var(--ink);
+      }
+      .quiz-option {
+        display: flex;
+        gap: 8px;
+        align-items: flex-start;
+        padding: 5px 0;
+        font: 12px/1.5 var(--sans);
+        color: var(--muted);
+        cursor: pointer;
+      }
+      .quiz-option input {
+        margin-top: 3px;
+        accent-color: var(--accent);
+      }
+      .quiz-actions {
+        display: flex;
+        gap: 10px;
+        flex-wrap: wrap;
+        margin: 14px 0 0;
+      }
+      .quiz-actions[hidden] {
+        display: none;
+      }
+      .quiz-actions button,
+      .quiz-result button {
+        border: 1px solid var(--accent);
+        background: rgba(229, 181, 103, 0.16);
+        color: var(--accent);
+        font: 13px/1 var(--sans);
+        padding: 11px 18px;
+        border-radius: 10px;
+        cursor: pointer;
+      }
+      .quiz-actions button:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+      }
+      .quiz-note {
+        margin: 12px 0 0 !important;
+        color: var(--muted);
+        font: 11px/1.5 var(--sans);
+      }
+      .quiz-score {
+        color: var(--accent) !important;
+        font: 14px/1.6 var(--mono) !important;
+        margin: 4px 0 12px !important;
+      }
+      .quiz-review,
+      .quiz-matrix {
+        list-style: none;
+        margin: 0 0 14px;
+        padding: 0;
+        font: 12px/1.55 var(--sans);
+      }
+      .quiz-review li,
+      .quiz-matrix li {
+        margin: 0 0 10px;
+        padding: 8px 10px;
+        border-left: 3px solid var(--line);
+        background: rgba(255, 255, 255, 0.02);
+      }
+      .quiz-review li.ok {
+        border-left-color: var(--ok);
+      }
+      .quiz-review li.bad {
+        border-left-color: var(--danger);
+      }
+      .quiz-review li b,
+      .quiz-matrix li b {
+        color: var(--ink);
+        margin-right: 4px;
+      }
+      .quiz-review li span,
+      .quiz-matrix li span {
+        display: block;
+        margin-top: 3px;
+        color: var(--muted);
+        font: 11px/1.5 var(--sans);
+      }
+      .quiz-review li span.quiz-topic {
+        color: var(--accent);
+        font-family: var(--mono);
+      }
+      .quiz-card h3 {
+        margin: 16px 0 8px;
+        font-size: 14px;
+        color: var(--ink);
+      }
+      #outcome-quiz .quiz-card {
+        width: 100%;
+        max-height: none;
+        overflow: visible;
+        background: none;
+        border: 0;
+        border-radius: 0;
+        padding: 0;
+      }
+      #outcome-quiz .quiz-card h2 {
+        font-size: 15px;
+      }
       @media (pointer: coarse) {
         .panel button,
         #routes button,
         #residents button,
         #tools button,
+        .quiz-actions button,
+        .quiz-result button,
         #outcome button {
           min-height: 44px;
         }
@@ -532,6 +730,9 @@
 
     <section class="panel" id="meters">
       <h1>建筑进入 · 火场</h1>
+      <div class="row"><span>任务</span><b><select id="mission-select" aria-label="选择任务"></select></b></div>
+      <div class="row"><span>任务进度</span><b id="hud-mission">--</b></div>
+      <div class="row"><span>压力</span><b id="hud-pressure">--</b></div>
       <div class="row"><span>户型</span><b><select id="layout-select" aria-label="选择户型"></select></b></div>
       <div class="row"><span>种子</span><b id="hud-seed">--</b></div>
       <div class="row"><span>所在</span><b id="hud-room" class="accent">--</b></div>
@@ -543,11 +744,14 @@
       <div class="row"><span>风</span><b id="hud-wind">--</b></div>
       <div class="row"><span>居民</span><b id="hud-resident">--</b></div>
       <div class="row"><span>用时</span><b id="hud-time">--</b></div>
+      <p id="threat-line" class="threat-line">风向会改变烟路。</p>
       <div class="scene-link"><a href="./">教学关</a> · <a href="./room.html">单房间原型</a> · <a href="./drills.html">演练</a> · <a id="daily-link" href="?daily=1">每日挑战</a> · <a id="single-link" href="?zones=single">单区域模式</a></div>
     </section>
 
     <section class="panel" id="routes-panel">
       <div id="zones" aria-label="救援区域" hidden></div>
+      <h2>任务目标</h2>
+      <div id="objectives" aria-label="任务目标"></div>
       <h2>可选路线</h2>
       <div id="routes"></div>
       <h2>居民</h2>
@@ -579,6 +783,8 @@
       <div>风向会改变烟路。</div>
     </section>
 
+    <section id="quiz" role="dialog" aria-modal="true" aria-label="消防知识课前测"></section>
+
     <section id="outcome" role="dialog" aria-modal="true" aria-labelledby="outcome-title">
       <div class="card">
         <h2 id="outcome-title"></h2>
@@ -586,6 +792,7 @@
         <div id="outcome-score"></div>
         <div id="outcome-curve"></div>
         <ul id="outcome-debrief" class="debrief"></ul>
+        <div id="outcome-quiz"></div>
         <button id="outcome-reset">再来一次</button>
       </div>
     </section>

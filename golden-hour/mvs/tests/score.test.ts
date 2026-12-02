@@ -59,6 +59,21 @@ describe('单局评分', () => {
     expect(breakdown.reasons.some((reason) => reason.includes('区域'))).toBe(false);
   });
 
+  it('任务目标完成度带来额外加分并写入原因', () => {
+    const base = scoreRun(run());
+    const partial = scoreRun(run({ objectivesDone: 1, objectivesTotal: 3 }));
+    const full = scoreRun(run({ objectivesDone: 3, objectivesTotal: 3 }));
+
+    expect(full.reasons).toContain('完成目标 3/3');
+    expect(partial.score).toBeGreaterThan(base.score);
+    expect(full.score).toBeGreaterThan(partial.score);
+  });
+
+  it('不传任务目标时不出现目标原因', () => {
+    const breakdown = scoreRun(run());
+    expect(breakdown.reasons.some((reason) => reason.includes('完成目标'))).toBe(false);
+  });
+
   it('compareRuns 给出 better 与四个差值', () => {
     const current = run();
     const best = run({

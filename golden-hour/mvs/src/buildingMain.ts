@@ -30,6 +30,7 @@ import {
   type HouseholdState,
 } from './sim/agents/household';
 import { LAYOUTS, layoutById, layoutFireProfile } from './content/layouts';
+import { MISSIONS, missionById, type MissionContext } from './content/missions';
 import { buildingToolActions, type BuildingToolAction } from './app/buildingTools';
 import { runPhase, zoneLabel, zoneStatuses } from './app/zonePlan';
 import { isUnlocked, loadProgress, recordRun, saveProgress } from './app/progress';
@@ -84,6 +85,11 @@ import {
 } from './app/buildingOutcome';
 import { createHudView, updateHud as paintHud } from './app/buildingHud';
 import { startBuildingFrame, type FrameHandle } from './app/buildingFrame';
+import { openQuiz } from './app/learningPanel';
+import type { QuizResult } from './app/learningQuiz';
+import { missionProgress } from './app/missionObjectives';
+import { createMissionScript, skipMissionScript, stepMissionScript } from './app/missionScript';
+import { createMissionHud, renderMissionHud } from './app/missionHud';
 
 /** 版本、全局错误与匿名运行摘要；只写本地环形缓冲。 */
 const diag = installDiagnostics(window);
@@ -91,14 +97,16 @@ const diag = installDiagnostics(window);
 const canvas = document.getElementById('building-canvas') as HTMLCanvasElement;
 const view = createBuildingView(canvas);
 const params = new URLSearchParams(window.location.search);
+/** 手工任务优先：选择任务时直接使用其户型，不受解锁限制。 */
+const mission = missionById(params.get('mission') ?? '');
 /** 从查询串选择户型；未解锁或未知 id 回退到第一个已解锁户型。 */
-const requestedLayout = params.get('layout') ?? '';
+const requestedLayout = mission?.layoutId ?? params.get('layout') ?? '';
 /** 每日挑战与普通局共用同一解锁进度，按分数解锁，不额外区分。 */
 let progress = loadProgress();
 const layoutIds = LAYOUTS.map((item) => item.id);
 const requested = layoutById(requestedLayout);
 const layout =
-  requested && isUnlocked(progress, layoutIds, requested.id)
+  requested && (mission || isUnlocked(progress, layoutIds, requested.id))
     ? requested
     : LAYOUTS.find((item) => isUnlocked(progress, layoutIds, item.id)) ?? LAYOUTS[0];
 /** 每日挑战用当天日期（YYYYMMDD）当种子；普通局用 seed 参数，非法则回退 1。 */
@@ -183,8 +191,14 @@ if (!multi) {
 const SAVE_KEY = saveStorageKey(layout.id, seed, mode);
 
 let currentRoom = def.startRoom;
+/** 进入过任务目标房间后保持为 true，离开回入口时目标不会倒扣。 */
+let visitedTarget = false;
 let routes: Route[] = [];
 let ended = false;
+/** 课前测打开时暂停模拟，避免答题期间火势继续蔓延。 */
+let quizOpen = false;
+/** 本次会话的课前测成绩；跳过或未提交时为 null，后测只显示课后得分。 */
+let preQuizResult: QuizResult | null = null;
 let acc = 0;
 /** 主循环句柄；读档后用它重置计时基准。 */
 let loop: FrameHandle | null = null;
@@ -192,6 +206,10 @@ let logs: { text: string; kind: 'info' | 'ok' | 'danger' }[] = [];
 
 /** 事件导演：风向、窗户失效与坍塌都由它决定，完全确定性。 */
 let director = createDirector(seed);
+/** 任务节拍游标；自由演练为 null。读档时按当前时间跳过已过去的台词。 */
+let missionScript = mission ? createMissionScript(mission) : null;
+/** 按 verb id 统计成功工具使用次数，供任务目标判定。 */
+const toolUses: Record<string, number> = {};
 /** 固定风向日程：按模拟时间触发，每条只生效一次。 */
 const WIND_SCHEDULE = [
   { at: 15, x: 1, y: 0, speed: 0.7 },
@@ -221,6 +239,7 @@ let collapseWarned = false;
 const lostIds = new Set<string>();
 
 const out = createHudView(document);
+const missionHud = createMissionHud(document);
 
 /** 户型下拉：选项来自 LAYOUTS，切换后带查询串重新载入入口。 */
 const layoutSelect = document.getElementById('layout-select') as HTMLSelectElement | null;
@@ -235,6 +254,29 @@ if (layoutSelect) {
   layoutSelect.addEventListener('change', () => {
     const url = new URL(window.location.href);
     url.searchParams.set('layout', layoutSelect.value);
+    // 手动换户型即退出任务模式，避免任务与户型互相矛盾。
+    url.searchParams.delete('mission');
+    window.location.assign(url.toString());
+  });
+}
+
+/** 任务下拉：自由演练 + 3 个手工任务；切换后带 mission 重新载入。 */
+const missionSelect = document.getElementById('mission-select') as HTMLSelectElement | null;
+if (missionSelect) {
+  missionSelect.innerHTML =
+    '<option value="">自由演练</option>' +
+    MISSIONS.map(
+      (item) =>
+        `<option value="${item.id}"${item.id === mission?.id ? ' selected' : ''}>${item.label}</option>`
+    ).join('');
+  missionSelect.addEventListener('change', () => {
+    const url = new URL(window.location.href);
+    if (missionSelect.value) {
+      url.searchParams.set('mission', missionSelect.value);
+      url.searchParams.delete('layout');
+    } else {
+      url.searchParams.delete('mission');
+    }
     window.location.assign(url.toString());
   });
 }
@@ -262,6 +304,8 @@ if (singleLink) {
 
 /** 键盘/触控移动；快捷动作交给入口处理。 */
 const movement = createMovementInput(window, document, (key) => {
+  // 课前测打开时不响应路线快捷键。
+  if (quizOpen) return;
   if (key === '1') takeRoute(0);
   if (key === '2') takeRoute(1);
   if (key === '3') takeRoute(2);
@@ -301,6 +345,85 @@ function activeCrowd(): CrowdState | null {
 function allCrowds(): CrowdState[] {
   if (household) return Object.values(household.crowds);
   return crowd ? [crowd] : [];
+}
+
+/** 把当前运行态整理成任务判定上下文；非任务模式返回 null。 */
+function missionContext(): MissionContext | null {
+  if (!mission) return null;
+
+  if (household) {
+    const summary = householdSummary(household);
+    return {
+      t: roomOf(targetRoom()).t,
+      currentRoom,
+      targetRoom: def.targetRoom,
+      visitedTarget,
+      rescued: summary.rescued,
+      lost: summary.lost,
+      total: summary.total,
+      zonesDone: summary.done,
+      zonesTotal: household.zones.length,
+      evacuated:
+        summary.done === household.zones.length && currentRoom === def.startRoom,
+      wrongAgent,
+      toolUses,
+      downed: actor.downed,
+    };
+  }
+
+  if (crowd) {
+    return {
+      t: roomOf(targetRoom()).t,
+      currentRoom,
+      targetRoom: def.targetRoom,
+      visitedTarget,
+      rescued: crowd.rescued,
+      lost: crowd.lost,
+      total: crowd.residents.length,
+      zonesDone: 0,
+      zonesTotal: 0,
+      evacuated:
+        crowd.rescued + crowd.lost >= crowd.residents.length &&
+        currentRoom === def.startRoom,
+      wrongAgent,
+      toolUses,
+      downed: actor.downed,
+    };
+  }
+
+  return null;
+}
+
+/** 任务 HUD：任务进度、压力与动态威胁线。 */
+function renderMission(): void {
+  if (!missionHud) return;
+  const ctx = missionContext();
+  const pressure = clamp01(actor.exposure.smoke + actor.exposure.heat);
+  const fire = roomSummary(roomOf(def.targetRoom)).fire;
+  let threatText = mission?.pressureHint ?? '风向会改变烟路。';
+  if (actor.downed) {
+    threatText = '你已被烟热压倒，任务失败。';
+  } else if (fire > 0.6) {
+    threatText = '目标房间火势正在扩大，先压制或撤离。';
+  } else if (pressure > 0.6) {
+    threatText = '烟热逼近上限，别硬撑。';
+  }
+
+  renderMissionHud(missionHud, {
+    mission: mission ?? null,
+    progress: mission && ctx ? missionProgress(mission, ctx) : null,
+    pressurePct: pressure * 100,
+    threatText,
+  });
+}
+
+/** 触发到点的任务台词；每轮只写一次日志。 */
+function flushMissionBeats(): void {
+  if (!missionScript) return;
+  const t = roomOf(targetRoom()).t;
+  for (const beat of stepMissionScript(missionScript, t)) {
+    addLog(`【${beat.speaker}】${beat.text}`, beat.kind ?? 'info');
+  }
 }
 
 /** 按模拟时间触发固定风向日程，每条只触发一次。 */
@@ -419,6 +542,7 @@ function advanceWorld(dt: number, stepCrowdNow = true): void {
   flushDirectorEvents();
   flushZoneEvents();
   sampleRun();
+  flushMissionBeats();
   recordLosses();
 }
 
@@ -643,6 +767,7 @@ function runToolAction(action: BuildingToolAction): void {
   });
 
   addLog(result.lesson, result.ok ? 'ok' : 'danger');
+  if (result.ok) toolUses[action.verbId] = (toolUses[action.verbId] ?? 0) + 1;
   if (action.verbId === 'fire-water' && result.ok && wetNonA) wrongAgent += 1;
 
   refreshTools();
@@ -666,6 +791,7 @@ function takeRoute(index: number): void {
   const at = roomOf(targetRoom()).t;
 
   currentRoom = travel.roomId;
+  if (currentRoom === def.targetRoom) visitedTarget = true;
   // 抵达目标区域或撤离入口时落在门侧，避免站在火源所在格上承受数倍暴露。
   if (
     currentRoom === targetRoom() ||
@@ -821,6 +947,36 @@ function updateHud(): void {
     residentLabel,
     timeSeconds: roomOf(targetRoom()).t,
   });
+  renderMission();
+}
+
+/** 课前测：任务开始时弹出，答题期间暂停固定步推进。 */
+function startPreQuiz(): void {
+  const box = document.getElementById('quiz');
+  if (!box) return;
+  quizOpen = true;
+  acc = 0;
+  box.classList.add('show');
+  openQuiz(box, {
+    mode: 'pre',
+    onSubmit: (result) => {
+      preQuizResult = result;
+    },
+    onClose: () => {
+      quizOpen = false;
+      acc = 0;
+      box.classList.remove('show');
+      updateHud();
+    },
+  });
+}
+
+/** 课后测：嵌在结算卡片里，复用同一套题与前测成绩算增益。 */
+function startPostQuiz(): void {
+  const box = document.getElementById('outcome-quiz');
+  if (!box) return;
+  box.innerHTML = '';
+  openQuiz(box, { mode: 'post', preResult: preQuizResult });
 }
 
 function checkOutcome(): void {
@@ -872,6 +1028,9 @@ function collectRun(): RunResult {
   for (const sample of exposureSamples) {
     peak = Math.max(peak, sample.smoke + sample.heat);
   }
+  // 任务目标只影响结算加分；自由演练为 null，不改变原有评分。
+  const ctx = missionContext();
+  const objectives = mission && ctx ? missionProgress(mission, ctx) : null;
 
   if (household) {
     const summary = householdSummary(household);
@@ -885,6 +1044,8 @@ function collectRun(): RunResult {
       airLeft: actor.air,
       zonesDone: summary.done,
       zonesTotal: household.zones.length,
+      objectivesDone: objectives?.done,
+      objectivesTotal: objectives?.total,
     };
   }
 
@@ -897,6 +1058,8 @@ function collectRun(): RunResult {
     peakExposure: clamp01(peak),
     wrongAgent,
     airLeft: actor.air,
+    objectivesDone: objectives?.done,
+    objectivesTotal: objectives?.total,
   };
 }
 
@@ -911,6 +1074,15 @@ function restoreFromSave(save: GameSave): void {
   crowd = save.households ? null : save.crowd ?? null;
   director = save.director;
   currentRoom = save.currentRoom;
+  // 存档没有记录“是否到过目标房间”；用位置与已救人数恢复完成状态。
+  const rescuedSoFar = household
+    ? householdSummary(household).rescued
+    : crowd?.rescued ?? 0;
+  visitedTarget = currentRoom === def.targetRoom || rescuedSoFar > 0;
+
+  // 工具使用统计不在存档里，恢复后从零开始，避免任务目标被旧局数据误判。
+  for (const key of Object.keys(toolUses)) delete toolUses[key];
+  missionScript = mission ? createMissionScript(mission) : null;
 
   // 重置运行期状态，避免把上一局的时间轴与面板指纹带进来。
   ended = false;
@@ -920,12 +1092,13 @@ function restoreFromSave(save: GameSave): void {
   zoneEventCursor = household ? household.events.length : 0;
   zoneWatchRoom = household ? household.activeRoomId : null;
   evacAnnounced = false;
-  // 无线电按目标房间已走过的模拟时刻推进，恢复后不重播旧台词。
+  // 无线电与任务节拍按已走过的模拟时刻推进，恢复后不重播旧台词。
   const t = roomOf(targetRoom()).t;
   radioCursor = 0;
   while (radioCursor < RADIO_LINES.length && RADIO_LINES[radioCursor].at <= t) {
     radioCursor += 1;
   }
+  if (missionScript) skipMissionScript(missionScript, t);
   lastSampleT = -1;
   exposureSamples.length = 0;
   actions.length = 0;
@@ -1004,6 +1177,8 @@ function end(title: string, body: string): void {
   renderDebrief(out.debrief, debrief, (roomId) =>
     household ? zoneLabel(household, roomId) : roomId
   );
+  // 课后测在结算内展示；有前测成绩时同时给出学习增益。
+  startPostQuiz();
   out.outcome.classList.add('show');
   renderZones();
   renderResidents();
@@ -1019,7 +1194,8 @@ let perfStepMs = 0;
 
 /** 可变步长更新：移动输入、固定步推进与结算判定。 */
 function updateWorld(dt: number): void {
-  if (ended) return;
+  // 课前测未关闭时冻结模拟，避免答题期间烟火继续消耗局面。
+  if (ended || quizOpen) return;
   // 只有进入当前目标区域后才能自由移动；移动方向由键盘/D-pad 合成。
   const input = currentRoom === targetRoom() ? movement.vector() : null;
   const moving = input !== null;
@@ -1167,9 +1343,12 @@ continueBtn?.addEventListener('click', () => {
 
 addLog(`到场：入口。目标 ${targetRoom()}，楼梯、消防梯、破拆三条路线。`);
 for (const line of BRIEFING) addLog(`【${line.speaker}】${line.text}`);
+if (mission) addLog(`【任务】${mission.label}：${mission.brief}`, 'info');
 renderZones();
 recalcRoutes();
 syncResidents();
 refreshTools();
 updateHud();
 loop = startBuildingFrame({ update: updateWorld, render: renderWorld, hud: hudTick });
+// 开局先做课前测；跳过也能直接进入火场。
+startPreQuiz();
