@@ -28,6 +28,12 @@
         font-family: var(--sans);
         overflow: hidden;
       }
+      /* 面板宽度按包含内边距计算，避免窄屏上右侧被裁掉。 */
+      *,
+      *::before,
+      *::after {
+        box-sizing: border-box;
+      }
       #building-canvas {
         position: fixed;
         inset: 0;
@@ -332,8 +338,9 @@
         pointer-events: none;
       }
       #hint {
-        right: 14px;
-        bottom: 16px;
+        left: 14px;
+        right: auto;
+        bottom: 220px;
         width: 300px;
         color: var(--muted);
         font: 12px/1.5 var(--sans);

@@ -1,0 +1,280 @@
+/**
+ * 多端实机/设备模拟检查：生产构建 + Chromium 设备模拟。
+ *
+ * 覆盖桌面、iPhone 13、Pixel 5、iPad 四个视口：
+ * 加载、跳过课前测、检查画布/触控目标/横向溢出、完成一次救援、读取 FPS。
+ * 注意：这是 Chromium 的设备模拟，不是物理 iPhone/Safari 真机。
+ */
+
+import { spawn } from 'node:child_process';
+import { existsSync, mkdirSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import puppeteer from 'puppeteer-core';
+
+const root = fileURLToPath(new URL('..', import.meta.url));
+const artifacts = join(root, '.verify');
+mkdirSync(artifacts, { recursive: true });
+const PORT = 5299;
+
+function findChrome() {
+  if (process.env.CHROME_PATH && existsSync(process.env.CHROME_PATH)) {
+    return process.env.CHROME_PATH;
+  }
+  const base = join(process.env.HOME ?? '/root', '.cache', 'puppeteer', 'chrome');
+  if (existsSync(base)) {
+    const versions = readdirSync(base)
+      .filter((name) => name.startsWith('linux-'))
+      .sort()
+      .reverse();
+    for (const version of versions) {
+      const candidate = join(base, version, 'chrome-linux64', 'chrome');
+      if (existsSync(candidate)) return candidate;
+    }
+  }
+  throw new Error('找不到 Chrome。设置 CHROME_PATH 指向可执行文件。');
+}
+
+async function startPreview() {
+  const vite = join(root, 'node_modules', 'vite', 'bin', 'vite.js');
+  if (!existsSync(vite)) throw new Error('缺少 vite，先运行 npm install');
+  const server = spawn(
+    process.execPath,
+    [vite, 'preview', '--port', String(PORT), '--host', '127.0.0.1', '--strictPort'],
+    { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] }
+  );
+  const url = `http://127.0.0.1:${PORT}/`;
+  for (let i = 0; i < 80; i += 1) {
+    try {
+      const response = await fetch(url);
+      if (response.ok) return { url, stop: () => server.kill('SIGTERM') };
+    } catch {
+      // 还没起来
+    }
+    await sleep(150);
+  }
+  server.kill('SIGTERM');
+  throw new Error('vite preview 启动超时');
+}
+
+const profiles = [
+  {
+    name: 'desktop-1440',
+    width: 1440,
+    height: 900,
+    deviceScaleFactor: 1,
+    isMobile: false,
+    hasTouch: false,
+  },
+  {
+    name: 'iphone-13',
+    width: 390,
+    height: 844,
+    deviceScaleFactor: 3,
+    isMobile: true,
+    hasTouch: true,
+    ua: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1',
+  },
+  {
+    name: 'pixel-5',
+    width: 393,
+    height: 851,
+    deviceScaleFactor: 2.75,
+    isMobile: true,
+    hasTouch: true,
+    ua: 'Mozilla/5.0 (Linux; Android 14; Pixel 5) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36',
+  },
+  {
+    name: 'ipad-820',
+    width: 820,
+    height: 1180,
+    deviceScaleFactor: 2,
+    isMobile: true,
+    hasTouch: true,
+    ua: 'Mozilla/5.0 (iPad; CPU OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1',
+  },
+];
+
+let failed = false;
+function check(profile, name, ok, detail = '') {
+  console.log(`${ok ? 'PASS' : 'FAIL'}  [${profile}] ${name}${detail ? ` — ${detail}` : ''}`);
+  if (!ok) failed = true;
+}
+
+const deployedUrl = process.env.DEPLOY_URL;
+const server = deployedUrl ? null : await startPreview();
+const baseUrl = deployedUrl
+  ? deployedUrl.endsWith('/')
+    ? deployedUrl
+    : `${deployedUrl}/`
+  : server.url;
+console.log(`测试地址：${baseUrl}`);
+const browser = await puppeteer.launch({
+  executablePath: findChrome(),
+  headless: true,
+  protocolTimeout: 180000,
+  args: [
+    '--no-sandbox',
+    '--disable-gpu-sandbox',
+    '--disable-dev-shm-usage',
+    '--use-angle=swiftshader',
+    '--enable-unsafe-swiftshader',
+    '--ignore-gpu-blocklist',
+    '--autoplay-policy=no-user-gesture-required',
+    '--disable-background-timer-throttling',
+    '--disable-backgrounding-occluded-windows',
+    '--disable-renderer-backgrounding',
+  ],
+});
+
+try {
+  for (const profile of profiles) {
+    const page = await browser.newPage();
+    await page.bringToFront();
+    const errors = [];
+    page.on('pageerror', (error) => errors.push(String(error)));
+    page.on('console', (message) => {
+      if (message.type() === 'error') errors.push(message.text());
+    });
+
+    await page.setViewport({
+      width: profile.width,
+      height: profile.height,
+      deviceScaleFactor: profile.deviceScaleFactor,
+      isMobile: profile.isMobile,
+      hasTouch: profile.hasTouch,
+    });
+    if (profile.ua) await page.setUserAgent(profile.ua);
+
+    await page.goto(
+      `${baseUrl}building.html?mission=welcome-202&zones=multi&seed=1&perf=1`,
+      { waitUntil: 'networkidle0', timeout: 30000 }
+    );
+
+    // 关闭课前测，进入火场。
+    await page
+      .waitForFunction(() => document.getElementById('quiz')?.classList.contains('show'), {
+        timeout: 10000,
+      })
+      .catch(() => undefined);
+    if (await page.$eval('#quiz', (node) => node.classList.contains('show'))) {
+      const skip = await page.$('#quiz [data-quiz-action="skip"]');
+      if (skip) {
+        if (profile.hasTouch) await skip.tap();
+        else await skip.click();
+      }
+    }
+
+    await page.waitForSelector('#routes button', { timeout: 15000 });
+    const layout = await page.evaluate(() => {
+      const canvas = document.getElementById('building-canvas');
+      // 建筑页使用 2D 娃娃屋画布；WebGL 在首页教学关单独验证。
+      const ctx2d = canvas ? canvas.getContext('2d') : null;
+      const pad = document.getElementById('move-pad');
+      const meters = document.getElementById('meters');
+      const routes = document.getElementById('routes-panel');
+      const buttons = [...document.querySelectorAll('#move-pad button')];
+      const rects = buttons.map((button) => {
+        const rect = button.getBoundingClientRect();
+        return { w: rect.width, h: rect.height };
+      });
+      return {
+        viewport: { w: window.innerWidth, h: window.innerHeight },
+        scrollWidth: document.documentElement.scrollWidth,
+        canvas: canvas ? { w: canvas.width, h: canvas.height } : null,
+        canvas2d: Boolean(ctx2d),
+        coarse: window.matchMedia('(pointer: coarse)').matches,
+        padVisible: pad ? getComputedStyle(pad).display !== 'none' : false,
+        meters: meters ? meters.getBoundingClientRect().toJSON() : null,
+        routes: routes ? routes.getBoundingClientRect().toJSON() : null,
+        buttonMin: rects.length
+          ? Math.min(...rects.map((rect) => Math.min(rect.w, rect.h)))
+          : 0,
+      };
+    });
+
+    check(profile.name, '建筑画布已渲染', Boolean(layout.canvas && layout.canvas.w > 0));
+    check(profile.name, '2D 画布上下文可用', layout.canvas2d);
+    check(profile.name, '方向键面板可见', layout.padVisible);
+    check(
+      profile.name,
+      '页面无横向溢出',
+      layout.scrollWidth <= layout.viewport.w + 1,
+      `${layout.scrollWidth} / ${layout.viewport.w}`
+    );
+    check(
+      profile.name,
+      '仪表盘在视口内',
+      Boolean(layout.meters && layout.meters.right <= layout.viewport.w + 1)
+    );
+    check(
+      profile.name,
+      '路线面板在视口内',
+      Boolean(layout.routes && layout.routes.right <= layout.viewport.w + 1)
+    );
+    if (profile.hasTouch) {
+      check(
+        profile.name,
+        '触控目标不小于 44px',
+        layout.buttonMin >= 44 - 0.5,
+        `${layout.buttonMin.toFixed(1)}px`
+      );
+      check(profile.name, '粗指针媒体查询命中', layout.coarse, String(layout.coarse));
+    }
+
+    // 完成一次救援，验证触控/鼠标交互链路。
+    const firstRoute = await page.$('#routes button');
+    if (!firstRoute) throw new Error('没有可选路线');
+    if (profile.hasTouch) await firstRoute.tap();
+    else await firstRoute.click();
+    await page.waitForSelector('#residents [data-rescue]', { timeout: 20000 });
+    const carry = await page.$('#residents button[data-rescue$=":carry"]');
+    if (!carry) throw new Error('找不到背出按钮');
+    if (profile.hasTouch) await carry.tap();
+    else await carry.click();
+    await page.waitForSelector('#residents [data-confirm]', { timeout: 20000 });
+    const confirm = await page.$('#residents [data-confirm]');
+    if (profile.hasTouch) await confirm.tap();
+    else await confirm.click();
+    await page.waitForFunction(
+      () => (document.getElementById('hud-resident')?.textContent ?? '').includes('1/10'),
+      { timeout: 15000 }
+    );
+    check(profile.name, '完成一次救援并计入 1/10', true);
+
+    // 直接采样 rAF，避免依赖 HUD 的模拟时钟节流。
+    const fps = await page.evaluate(
+      () =>
+        new Promise((resolve) => {
+          let frames = 0;
+          const start = performance.now();
+          const tick = (now) => {
+            frames += 1;
+            if (now - start < 1500) requestAnimationFrame(tick);
+            else resolve(frames / ((now - start) / 1000));
+          };
+          requestAnimationFrame(tick);
+        })
+    );
+    check(
+      profile.name,
+      '页面持续渲染',
+      fps > 0,
+      `${fps.toFixed(1)} fps（软件渲染基线）`
+    );
+
+    await page.screenshot({ path: join(artifacts, `device-${profile.name}.png`) });
+    check(profile.name, '无页面级异常', errors.length === 0, errors.slice(0, 2).join(' | '));
+    await page.close();
+  }
+} catch (error) {
+  failed = true;
+  console.error(`设备检查中断：${error instanceof Error ? error.message : String(error)}`);
+} finally {
+  await browser.close();
+  server?.stop();
+}
+
+console.log(failed ? '\n设备模拟检查未全部通过' : '\n设备模拟检查全部通过');
+process.exit(failed ? 1 : 0);
