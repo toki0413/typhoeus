@@ -328,6 +328,16 @@ function roomOf(id: string) {
   return def.building.rooms[id].room;
 }
 
+/** 给 HUD 用的房间名：入口、区域标签，其他房间回退 id。 */
+function roomDisplayName(roomId: string): string {
+  if (roomId === def.startRoom) return '入口';
+  if (household) {
+    const label = zoneLabel(household, roomId);
+    if (label !== roomId) return label;
+  }
+  return roomId;
+}
+
 function targetRoom(): string {
   if (household) {
     // 全部区域处理完后，目标改为返回入口撤离。
@@ -566,22 +576,25 @@ function renderRoutes(): void {
   }
   if (currentRoom === targetRoom()) {
     const escortHint = household ? '带离后走到门口，按“确认送达”。' : '';
-    out.routes.innerHTML = `<p class="hint">在目标房间：WASD/方向键移动，靠近居民后牵出或背出；角落可能有躲藏者。工具在右侧面板。${escortHint}</p>`;
+    out.routes.innerHTML = `<p class="hint">在目标房间：WASD/方向键或右下方向键移动，靠近居民后牵出或背出；角落可能有躲藏者。工具在右侧面板。${escortHint}</p>`;
     return;
   }
   if (!routes.length) {
     out.routes.innerHTML = '<p class="hint">没有可行路线，先休息恢复体力。</p>';
     return;
   }
-  out.routes.innerHTML = routes
-    .map((route, index) => {
-      const kinds = route.steps.map((step) => step.kind).join(' → ');
-      return `<button data-route="${index}" aria-label="选择路线 ${index + 1}：${kinds}">
+  // 手机首屏必须先告诉玩家：角色在房间里，先选路线过去，进入后才出现方向键。
+  out.routes.innerHTML =
+    '<p class="hint">你在当前房间（地图上的“你”）。先选一条路线进入目标房间；进入后右下角才会出现方向键。</p>' +
+    routes
+      .map((route, index) => {
+        const kinds = route.steps.map((step) => step.kind).join(' → ');
+        return `<button data-route="${index}" aria-label="选择路线 ${index + 1}：${kinds}">
         <b>${index + 1}. ${kinds}</b>
         <small>${route.time.toFixed(0)}s · 累计风险 ${route.risk.toFixed(2)}</small>
       </button>`;
-    })
-    .join('');
+      })
+      .join('');
 }
 
 /** 多区域模式下渲染区域条；单区域隐藏，保持原有布局。 */
@@ -941,8 +954,8 @@ function updateHud(): void {
     residentLabel = `${crowd.rescued} 救出 · ${crowd.lost} 失去 · ${remaining} 待救`;
   }
   paintHud(out, {
-    room: currentRoom,
-    target: targetRoom(),
+    room: roomDisplayName(currentRoom),
+    target: roomDisplayName(targetRoom()),
     phase,
     seedLabel: daily ? `每日 #${seed}` : `种子 ${seed}`,
     staminaPct: Math.round(actor.stamina * 100),
@@ -953,6 +966,8 @@ function updateHud(): void {
     timeSeconds: roomOf(targetRoom()).t,
   });
   renderMission();
+  // 手机端只在目标房间显示方向键，避免入口处按键无反应。
+  document.body.classList.toggle('can-move', currentRoom === targetRoom());
 }
 
 /** 课前测：任务开始时弹出，答题期间暂停固定步推进。 */

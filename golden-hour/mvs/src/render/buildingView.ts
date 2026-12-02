@@ -141,11 +141,17 @@ export function createBuildingView(canvas: HTMLCanvasElement): BuildingView {
           : player.y;
       ctx.beginPath();
       ctx.fillStyle = '#3f6f5c';
-      ctx.arc(px, py, 7 * dpr, 0, Math.PI * 2);
+      ctx.arc(px, py, 8 * dpr, 0, Math.PI * 2);
       ctx.fill();
       ctx.strokeStyle = '#e5b567';
       ctx.lineWidth = 2 * dpr;
       ctx.stroke();
+      // 直接标出“你”，避免玩家在娃娃屋里找不到自己的角色。
+      ctx.fillStyle = '#e5b567';
+      ctx.font = `600 ${11 * dpr}px "Noto Sans SC", sans-serif`;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'bottom';
+      ctx.fillText('你', px + 10 * dpr, py - 6 * dpr);
     }
 
     // 居民标记：按房间矩形归一化局部坐标；未被发现的躲藏者已在数据层过滤。

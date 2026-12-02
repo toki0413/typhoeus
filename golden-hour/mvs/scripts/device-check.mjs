@@ -196,7 +196,6 @@ try {
 
     check(profile.name, '建筑画布已渲染', Boolean(layout.canvas && layout.canvas.w > 0));
     check(profile.name, '2D 画布上下文可用', layout.canvas2d);
-    check(profile.name, '方向键面板可见', layout.padVisible);
     check(
       profile.name,
       '页面无横向溢出',
@@ -214,14 +213,13 @@ try {
       Boolean(layout.routes && layout.routes.right <= layout.viewport.w + 1)
     );
     if (profile.hasTouch) {
-      check(
-        profile.name,
-        '触控目标不小于 44px',
-        layout.buttonMin >= 44 - 0.5,
-        `${layout.buttonMin.toFixed(1)}px`
-      );
+      // 手机在入口先把方向键藏起来，避免“按了没反应”；进入目标房间后再出现。
+      check(profile.name, '入口未进目标房间时方向键隐藏', !layout.padVisible);
       check(profile.name, '粗指针媒体查询命中', layout.coarse, String(layout.coarse));
+    } else {
+      check(profile.name, '方向键面板可见', layout.padVisible);
     }
+    await page.screenshot({ path: join(artifacts, `device-${profile.name}-entry.png`) });
 
     // 完成一次救援，验证触控/鼠标交互链路。
     const firstRoute = await page.$('#routes button');
@@ -229,6 +227,34 @@ try {
     if (profile.hasTouch) await firstRoute.tap();
     else await firstRoute.click();
     await page.waitForSelector('#residents [data-rescue]', { timeout: 20000 });
+    if (profile.hasTouch) {
+      await page
+        .waitForFunction(() => document.body.classList.contains('can-move'), {
+          timeout: 5000,
+        })
+        .catch(() => undefined);
+      const pad = await page.evaluate(() => {
+        const element = document.getElementById('move-pad');
+        const buttons = [...(element?.querySelectorAll('button') ?? [])].map((button) => {
+          const rect = button.getBoundingClientRect();
+          return { w: rect.width, h: rect.height };
+        });
+        return {
+          visible: element ? getComputedStyle(element).display !== 'none' : false,
+          min: buttons.length
+            ? Math.min(...buttons.map((rect) => Math.min(rect.w, rect.h)))
+            : 0,
+        };
+      });
+      check(profile.name, '进入目标房间后方向键出现', pad.visible);
+      check(
+        profile.name,
+        '触控目标不小于 44px',
+        pad.min >= 44 - 0.5,
+        `${pad.min.toFixed(1)}px`
+      );
+    }
+
     const carry = await page.$('#residents button[data-rescue$=":carry"]');
     if (!carry) throw new Error('找不到背出按钮');
     if (profile.hasTouch) await carry.tap();

@@ -124,7 +124,7 @@ try {
     { timeout: 10000 }
   );
   const room = await page.$eval('#hud-room', (node) => node.textContent ?? '');
-  check('恢复后回到目标房间且保留 1/10', room.includes('room-202-F1'), room);
+  check('恢复后回到目标房间且保留 1/10', room.includes('202'), room);
 
   // 逐个加载另外两个手工任务，确认任务选择、HUD 与目标面板都接上。
   for (const [missionId, label] of [
