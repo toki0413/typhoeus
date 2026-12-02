@@ -797,47 +797,553 @@
           scroll-behavior: auto !important;
         }
       }
+      /* ===== UI v2：顶部状态条 + 右侧分页面板 ===== */
+      :root {
+        --radius: 14px;
+        --panel-bg: rgba(13, 17, 22, 0.9);
+        --panel-border: rgba(255, 255, 255, 0.09);
+      }
+      .panel {
+        background: var(--panel-bg);
+        border: 1px solid var(--panel-border);
+        border-radius: var(--radius);
+        box-shadow: 0 20px 50px rgba(0, 0, 0, 0.5);
+      }
+      /* 地图卡片：桌面留出顶部条与右侧面板 */
+      #building-canvas {
+        top: 84px;
+        left: 12px;
+        width: calc(100vw - 344px);
+        height: calc(100vh - 96px);
+        border: 1px solid var(--panel-border);
+        border-radius: var(--radius);
+        background: #0a0c0f;
+      }
+      /* 顶部状态条 */
+      #meters {
+        top: 12px;
+        left: 12px;
+        right: 12px;
+        width: auto;
+        display: flex;
+        align-items: center;
+        gap: 18px;
+        padding: 10px 16px;
+        z-index: 6;
+      }
+      #meters .hud-brand {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        min-width: 96px;
+      }
+      #meters .hud-brand h1 {
+        margin: 0;
+        font-size: 15px;
+        letter-spacing: 0.08em;
+        font-weight: 600;
+      }
+      #meters .hud-brand span {
+        color: var(--muted);
+        font: 9px/1 var(--mono);
+        letter-spacing: 0.2em;
+      }
+      .hud-controls {
+        display: flex;
+        gap: 10px;
+      }
+      .hud-field {
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+      }
+      .hud-field span {
+        color: var(--muted);
+        font: 10px/1 var(--sans);
+      }
+      .hud-field select {
+        min-width: 132px;
+        padding: 6px 8px;
+        border-radius: 8px;
+        border: 1px solid var(--panel-border);
+        background: rgba(255, 255, 255, 0.04);
+        color: var(--ink);
+        font: 12px/1 var(--sans);
+      }
+      .hud-stats {
+        display: flex;
+        gap: 16px;
+        margin-left: auto;
+      }
+      .hud-stat {
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+        min-width: 56px;
+      }
+      .hud-stat span {
+        color: var(--muted);
+        font: 10px/1 var(--sans);
+      }
+      .hud-stat b {
+        font: 13px/1.2 var(--mono);
+        color: var(--ink);
+      }
+      .hud-stat b.accent {
+        color: var(--accent);
+      }
+      /* 右侧任务面板 */
+      #routes-panel {
+        top: 84px;
+        right: 12px;
+        bottom: 12px;
+        width: 320px;
+        max-height: none;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        padding: 12px;
+        overflow: hidden;
+      }
+      .mission-summary {
+        display: grid;
+        gap: 4px;
+      }
+      .mission-summary > b {
+        font: 13px/1.3 var(--sans);
+        color: var(--ink);
+      }
+      .mission-brief {
+        margin: 0;
+        color: var(--muted);
+        font: 11px/1.5 var(--sans);
+      }
+      .telemetry {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 6px 8px;
+        padding: 8px;
+        border: 1px solid var(--panel-border);
+        border-radius: 10px;
+        background: rgba(255, 255, 255, 0.02);
+      }
+      .telemetry div {
+        display: grid;
+        gap: 2px;
+        min-width: 0;
+      }
+      .telemetry span {
+        color: var(--muted);
+        font: 9px/1 var(--sans);
+      }
+      .telemetry b {
+        color: var(--ink);
+        font: 11px/1.2 var(--mono);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .threat-line {
+        margin: 0;
+        padding: 6px 8px;
+        border-left: 2px solid var(--danger);
+        background: rgba(224, 106, 74, 0.08);
+        color: var(--muted);
+        font: 11px/1.45 var(--sans);
+      }
+      .panel-tabs {
+        display: grid;
+        grid-template-columns: repeat(4, 1fr);
+        gap: 3px;
+        padding: 3px;
+        background: rgba(255, 255, 255, 0.04);
+        border: 1px solid var(--panel-border);
+        border-radius: 10px;
+      }
+      .panel-tabs button {
+        padding: 7px 4px;
+        border: 0;
+        border-radius: 7px;
+        background: transparent;
+        color: var(--muted);
+        font: 12px/1 var(--sans);
+        cursor: pointer;
+      }
+      .panel-tabs button[aria-pressed="true"] {
+        background: rgba(229, 181, 103, 0.16);
+        color: var(--accent);
+      }
+      .tab-panel {
+        flex: 1;
+        min-height: 0;
+        overflow-y: auto;
+        padding-right: 2px;
+      }
+      #routes-panel .tab-panel h2 {
+        margin: 0 0 8px;
+        color: var(--muted);
+        font: 10px/1 var(--mono);
+        letter-spacing: 0.12em;
+      }
+      /* 路线卡片 */
+      #routes button {
+        display: grid;
+        grid-template-columns: 26px 1fr;
+        grid-template-rows: auto auto;
+        gap: 2px 8px;
+        width: 100%;
+        margin: 0 0 8px;
+        padding: 9px 10px;
+        text-align: left;
+        border: 1px solid var(--panel-border);
+        border-radius: 10px;
+        background: rgba(255, 255, 255, 0.03);
+        color: var(--ink);
+      }
+      #routes button:hover,
+      #routes button:focus-visible {
+        border-color: rgba(229, 181, 103, 0.55);
+        background: rgba(229, 181, 103, 0.09);
+      }
+      #routes button .route-index {
+        grid-row: 1 / span 2;
+        align-self: center;
+        display: grid;
+        place-items: center;
+        width: 24px;
+        height: 24px;
+        border-radius: 7px;
+        background: rgba(229, 181, 103, 0.16);
+        color: var(--accent);
+        font: 12px/1 var(--mono);
+      }
+      #routes button b {
+        font: 13px/1.35 var(--sans);
+        font-weight: 600;
+      }
+      #routes button small {
+        color: var(--muted);
+        font: 11px/1.4 var(--mono);
+      }
+      .flow-help {
+        margin: 8px 0 0;
+        padding: 8px 10px;
+        border: 1px dashed rgba(255, 255, 255, 0.1);
+        border-radius: 9px;
+        color: var(--muted);
+        font: 10px/1.5 var(--sans);
+      }
+      /* 目标、居民、工具统一卡片 */
+      #objectives,
+      #residents,
+      #tools {
+        display: grid;
+        gap: 8px;
+      }
+      #tools {
+        grid-template-columns: 1fr 1fr;
+      }
+      #tools button {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        width: auto;
+        margin: 0;
+        padding: 10px;
+        text-align: left;
+        border: 1px solid var(--panel-border);
+        border-radius: 10px;
+        background: rgba(255, 255, 255, 0.03);
+        color: var(--ink);
+        font: 12px/1.3 var(--sans);
+      }
+      #tools button small {
+        margin: 0;
+        color: var(--accent);
+        font: 11px/1 var(--mono);
+      }
+      #residents .resident-row,
+      #residents p.hint {
+        border: 1px solid var(--panel-border);
+        border-radius: 10px;
+        background: rgba(255, 255, 255, 0.03);
+        padding: 8px 10px;
+      }
+      /* 底部动作与链接 */
+      #routes-panel .actions {
+        display: flex;
+        gap: 8px;
+        margin-top: auto;
+      }
+      #routes-panel .actions button {
+        flex: 1;
+        padding: 8px 6px;
+        border: 1px solid var(--panel-border);
+        border-radius: 9px;
+        background: rgba(255, 255, 255, 0.04);
+        color: var(--ink);
+        font: 12px/1 var(--sans);
+      }
+      #routes-panel .actions button:hover {
+        border-color: rgba(229, 181, 103, 0.55);
+        color: var(--accent);
+      }
+      #routes-panel .scene-link {
+        margin: 0;
+        color: var(--muted);
+        font: 10px/1.6 var(--sans);
+      }
+      #routes-panel .scene-link a {
+        color: var(--muted);
+      }
+      /* 日志：底部左侧半透明，不拦截地图点击 */
+      #log {
+        left: 12px;
+        bottom: 12px;
+        width: 300px;
+        max-height: 88px;
+        padding: 8px 10px;
+        overflow: hidden;
+        pointer-events: none;
+        background: linear-gradient(180deg, rgba(10, 12, 15, 0.1), rgba(10, 12, 15, 0.82));
+        border-color: rgba(255, 255, 255, 0.06);
+        font: 11px/1.5 var(--sans);
+      }
+      #log p {
+        margin: 0;
+        color: var(--muted);
+      }
+      #log p.ok {
+        color: var(--ok);
+      }
+      #log p.danger {
+        color: var(--danger);
+      }
+      #perf {
+        right: 344px;
+        bottom: 12px;
+        color: var(--muted);
+        font: 10px/1.4 var(--mono);
+        pointer-events: none;
+      }
+      /* 桌面默认隐藏方向键；触屏进入目标房间后才显示 */
+      #move-pad {
+        display: none;
+        left: auto;
+        right: 344px;
+        bottom: 56px;
+        transform: none;
+        grid-template-columns: repeat(3, 42px);
+        grid-template-rows: repeat(2, 42px);
+        gap: 6px;
+        padding: 8px;
+      }
+      @media (pointer: coarse) {
+        body.can-move #move-pad {
+          display: grid;
+        }
+        #move-pad {
+          grid-template-columns: repeat(3, 48px);
+          grid-template-rows: repeat(2, 48px);
+          gap: 8px;
+        }
+        #move-pad button {
+          width: 48px;
+          height: 48px;
+          min-height: 44px;
+          font-size: 18px;
+        }
+      }
+      #hint {
+        display: none;
+      }
+      /* 平板/窄桌面：收窄侧栏与地图 */
+      @media (max-width: 900px) {
+        #building-canvas {
+          top: 120px;
+          width: calc(100vw - 304px);
+          height: calc(100vh - 132px);
+        }
+        #meters {
+          flex-wrap: wrap;
+          gap: 8px 14px;
+        }
+        .hud-stats {
+          margin-left: 0;
+        }
+        #routes-panel {
+          top: 120px;
+          width: 280px;
+        }
+        #log,
+        #hint {
+          display: none;
+        }
+        #perf {
+          right: 304px;
+        }
+      }
+      /* 手机：顶部条 + 地图条 + 底部面板 */
+      @media (max-width: 640px) {
+        #building-canvas {
+          top: 176px;
+          left: 0;
+          width: 100vw;
+          height: calc(58vh - 176px);
+          border-radius: 0;
+          border-left: 0;
+          border-right: 0;
+        }
+        #meters {
+          top: 8px;
+          left: 8px;
+          right: 8px;
+          padding: 8px 10px;
+          gap: 6px 10px;
+        }
+        #meters .hud-brand {
+          flex-direction: row;
+          align-items: baseline;
+          gap: 8px;
+        }
+        #meters .hud-brand h1 {
+          font-size: 13px;
+        }
+        #meters .hud-brand span {
+          font-size: 9px;
+        }
+        .hud-controls {
+          gap: 8px;
+        }
+        .hud-field {
+          flex: 1;
+        }
+        .hud-field select {
+          width: 100%;
+          min-width: 0;
+        }
+        .hud-stats {
+          width: 100%;
+          display: grid;
+          grid-template-columns: repeat(3, minmax(0, 1fr));
+          gap: 6px 8px;
+        }
+        .hud-stat {
+          min-width: 0;
+        }
+        .hud-stat b {
+          font-size: 12px;
+          white-space: nowrap;
+          overflow: hidden;
+          text-overflow: ellipsis;
+        }
+        #routes-panel {
+          top: auto;
+          left: 0;
+          right: 0;
+          bottom: 0;
+          width: 100%;
+          max-height: 42vh;
+          border-radius: 16px 16px 0 0;
+          padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
+        }
+        .tab-panel {
+          min-height: 96px;
+        }
+        #routes-panel .scene-link {
+          display: none;
+        }
+        .telemetry {
+          display: none;
+        }
+        .mission-brief {
+          display: none;
+        }
+        #zones {
+          flex-wrap: nowrap;
+          overflow-x: auto;
+          padding-bottom: 2px;
+        }
+        #zones .zone-chip {
+          flex: 0 0 auto;
+        }
+        #move-pad {
+          right: 14px;
+          bottom: calc(42vh + 12px);
+        }
+        #log,
+        #perf {
+          display: none;
+        }
+      }
     </style>
   </head>
   <body>
     <canvas id="building-canvas"></canvas>
 
-    <section class="panel" id="meters">
-      <h1>建筑进入 · 火场</h1>
-      <div class="row"><span>任务</span><b><select id="mission-select" aria-label="选择任务"></select></b></div>
-      <div class="row secondary"><span>任务进度</span><b id="hud-mission">--</b></div>
-      <div class="row"><span>压力</span><b id="hud-pressure">--</b></div>
-      <div class="row secondary"><span>户型</span><b><select id="layout-select" aria-label="选择户型"></select></b></div>
-      <div class="row secondary"><span>种子</span><b id="hud-seed">--</b></div>
-      <div class="row"><span>所在</span><b id="hud-room" class="accent">--</b></div>
-      <div class="row"><span>目标</span><b id="hud-target">--</b></div>
-      <div class="row"><span>阶段</span><b id="hud-phase">--</b></div>
-      <div class="row secondary"><span>体力</span><b id="hud-stamina">--</b></div>
-      <div class="row secondary"><span>烟气</span><b id="hud-exposure">--</b></div>
-      <div class="row secondary"><span>空呼</span><b id="hud-air">--</b></div>
-      <div class="row secondary"><span>风</span><b id="hud-wind">--</b></div>
-      <div class="row"><span>居民</span><b id="hud-resident">--</b></div>
-      <div class="row secondary"><span>用时</span><b id="hud-time">--</b></div>
-      <p id="threat-line" class="threat-line">风向会改变烟路。</p>
-      <div class="scene-link"><a href="./">教学关</a> · <a href="./room.html">单房间原型</a> · <a href="./drills.html">演练</a> · <a id="daily-link" href="?daily=1">每日挑战</a> · <a id="single-link" href="?zones=single">单区域模式</a></div>
-    </section>
+    <header class="panel" id="meters" aria-label="任务状态">
+      <div class="hud-brand">
+        <h1>黄金时刻</h1>
+        <span>火场救援</span>
+      </div>
+      <div class="hud-controls">
+        <label class="hud-field"><span>任务</span><select id="mission-select" aria-label="选择任务"></select></label>
+        <label class="hud-field"><span>户型</span><select id="layout-select" aria-label="选择户型"></select></label>
+      </div>
+      <div class="hud-stats">
+        <div class="hud-stat"><span>所在</span><b id="hud-room" class="accent">--</b></div>
+        <div class="hud-stat"><span>目标</span><b id="hud-target">--</b></div>
+        <div class="hud-stat"><span>阶段</span><b id="hud-phase">--</b></div>
+        <div class="hud-stat"><span>压力</span><b id="hud-pressure">--</b></div>
+        <div class="hud-stat"><span>居民</span><b id="hud-resident">--</b></div>
+      </div>
+    </header>
 
-    <section class="panel" id="routes-panel">
+    <aside class="panel" id="routes-panel" aria-label="任务面板">
+      <div class="mission-summary">
+        <b id="hud-mission">--</b>
+        <p id="mission-brief" class="mission-brief">--</p>
+        <p id="threat-line" class="threat-line">风向会改变烟路。</p>
+      </div>
+      <div class="telemetry" aria-label="现场读数">
+        <div><span>体力</span><b id="hud-stamina">--</b></div>
+        <div><span>烟气</span><b id="hud-exposure">--</b></div>
+        <div><span>空呼</span><b id="hud-air">--</b></div>
+        <div><span>风</span><b id="hud-wind">--</b></div>
+        <div><span>用时</span><b id="hud-time">--</b></div>
+        <div><span>种子</span><b id="hud-seed">--</b></div>
+      </div>
       <div id="zones" aria-label="救援区域" hidden></div>
-      <h2>可选路线</h2>
-      <div id="routes"></div>
-      <h2>任务目标</h2>
-      <div id="objectives" aria-label="任务目标"></div>
-      <h2>居民</h2>
-      <div id="residents"></div>
-      <h2>工具</h2>
-      <div id="tools"></div>
+      <div class="panel-tabs" role="group" aria-label="切换任务面板">
+        <button type="button" data-panel-tab="routes" aria-pressed="true">路线</button>
+        <button type="button" data-panel-tab="objectives" aria-pressed="false">目标</button>
+        <button type="button" data-panel-tab="residents" aria-pressed="false">居民</button>
+        <button type="button" data-panel-tab="tools" aria-pressed="false">工具</button>
+      </div>
+      <section class="tab-panel" data-panel="routes">
+        <h2>可选路线</h2>
+        <div id="routes"></div>
+        <p class="flow-help">行动顺序：选路线 → 进入目标房间 → 方向键移动 → 牵/背 → 门口确认</p>
+      </section>
+      <section class="tab-panel" data-panel="objectives" hidden>
+        <h2>任务目标</h2>
+        <div id="objectives" aria-label="任务目标"></div>
+      </section>
+      <section class="tab-panel" data-panel="residents" hidden>
+        <h2>居民</h2>
+        <div id="residents"></div>
+      </section>
+      <section class="tab-panel" data-panel="tools" hidden>
+        <h2>工具</h2>
+        <div id="tools"></div>
+      </section>
       <div class="actions">
         <button id="save-btn">保存</button>
         <button id="continue-btn" hidden>继续上一局</button>
         <button id="reset-btn">重开</button>
       </div>
-    </section>
+      <div class="scene-link"><a href="./">教学关</a> · <a href="./room.html">单房间原型</a> · <a href="./drills.html">演练</a> · <a id="daily-link" href="?daily=1">每日挑战</a> · <a id="single-link" href="?zones=single">单区域模式</a></div>
+    </aside>
 
     <section class="panel" id="log" aria-live="polite"></section>
 
@@ -850,7 +1356,7 @@
       <button data-move="right" aria-label="向右移动">▶</button>
     </section>
 
-    <section class="panel" id="hint">
+    <section class="panel" id="hint" hidden>
       <div><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> 选择路线 · <kbd>R</kbd> 重算 · 点击居民牵出/背出</div>
       <div>多区域：带离后走到门口，按“确认送达”。</div>
       <div><kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> / 方向键移动 · 触屏用方向键</div>

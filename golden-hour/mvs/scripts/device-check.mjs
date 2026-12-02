@@ -217,7 +217,8 @@ try {
       check(profile.name, '入口未进目标房间时方向键隐藏', !layout.padVisible);
       check(profile.name, '粗指针媒体查询命中', layout.coarse, String(layout.coarse));
     } else {
-      check(profile.name, '方向键面板可见', layout.padVisible);
+      // 桌面用键盘移动，不显示触屏方向键，避免遮挡地图。
+      check(profile.name, '桌面方向键隐藏（键盘操作）', !layout.padVisible);
     }
     await page.screenshot({ path: join(artifacts, `device-${profile.name}-entry.png`) });
 

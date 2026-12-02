@@ -192,6 +192,9 @@ if (!multi) {
   );
 }
 
+/** 娃娃屋地图标签缓存；读档后重建。 */
+let roomLabelCache = roomLabels();
+
 /** 存档键：与最佳记录一样按户型 + 种子 + 模式隔离，只在同模式下恢复。 */
 const SAVE_KEY = saveStorageKey(layout.id, seed, mode);
 
@@ -286,6 +289,14 @@ if (missionSelect) {
   });
 }
 
+/** 任务简报：没有任务时给出自由演练提示。 */
+const missionBrief = document.getElementById('mission-brief');
+if (missionBrief) {
+  missionBrief.textContent = mission
+    ? mission.brief
+    : '自由演练：按现场判断选择路线与救援顺序。';
+}
+
 /** 每日挑战入口：带当前户型跳到当天种子，清掉旧查询串。 */
 const dailyLink = document.getElementById('daily-link') as HTMLAnchorElement | null;
 if (dailyLink) {
@@ -305,6 +316,34 @@ if (singleLink) {
   if (daily) url.searchParams.set('daily', '1');
   else url.searchParams.set('seed', String(seed));
   singleLink.href = url.toString();
+}
+
+/** 右侧任务面板分页：路线 / 目标 / 居民 / 工具。 */
+const panelTabs = Array.from(
+  document.querySelectorAll<HTMLButtonElement>('[data-panel-tab]')
+);
+const tabPanels = Array.from(document.querySelectorAll<HTMLElement>('[data-panel]'));
+
+function setPanelTab(name: string): void {
+  for (const tab of panelTabs) {
+    tab.setAttribute('aria-pressed', String(tab.dataset.panelTab === name));
+  }
+  for (const panel of tabPanels) {
+    panel.hidden = panel.dataset.panel !== name;
+  }
+}
+
+for (const tab of panelTabs) {
+  tab.addEventListener('click', () => {
+    const name = tab.dataset.panelTab;
+    if (name) setPanelTab(name);
+  });
+}
+setPanelTab('routes');
+
+/** 根据当前房间自动切页：进入目标房间看居民，其余情况看路线。 */
+function syncPanelTab(): void {
+  setPanelTab(allZonesDone() || currentRoom !== targetRoom() ? 'routes' : 'residents');
 }
 
 /** 键盘/触控移动；快捷动作交给入口处理。 */
@@ -328,14 +367,41 @@ function roomOf(id: string) {
   return def.building.rooms[id].room;
 }
 
-/** 给 HUD 用的房间名：入口、区域标签，其他房间回退 id。 */
+/** 给 HUD 与地图用的房间名：入口、区域标签，公共空间用中文，其他回退 id。 */
 function roomDisplayName(roomId: string): string {
   if (roomId === def.startRoom) return '入口';
   if (household) {
     const label = zoneLabel(household, roomId);
     if (label !== roomId) return label;
   }
+  const floor = def.building.rooms[roomId]?.floor;
+  if (roomId.startsWith('stair')) {
+    return floor === 0 ? '楼梯口' : `${floor ?? ''}F 楼梯`;
+  }
+  const common: [string, string][] = [
+    ['lobby', '门厅'],
+    ['hall', '走廊'],
+    ['escape', '消防梯'],
+    ['roof', '屋顶'],
+    ['courtyard', '内院'],
+    ['balcony', '阳台'],
+    ['garden', '花园'],
+  ];
+  for (const [prefix, label] of common) {
+    if (roomId.startsWith(prefix)) return label;
+  }
+  const match = roomId.match(/^room-(\d+)-F(\d+)$/);
+  if (match) return `${match[1]} 房`;
   return roomId;
+}
+
+/** 娃娃屋地图的房间标签表；一次构建，供渲染层读取。 */
+function roomLabels(): Record<string, string> {
+  const labels: Record<string, string> = {};
+  for (const id of Object.keys(def.building.rooms)) {
+    labels[id] = roomDisplayName(id);
+  }
+  return labels;
 }
 
 function targetRoom(): string {
@@ -569,6 +635,23 @@ function recalcRoutes(): void {
   renderRoutes();
 }
 
+/** 路线步骤的中文名，避免把 door/stair 这类内部 id 直接给玩家看。 */
+const ROUTE_STEP_LABEL: Record<string, string> = {
+  door: '门',
+  stair: '楼梯',
+  window: '窗',
+  ladder: '消防梯',
+  breach: '破拆',
+};
+
+function routeStepText(route: Route): string {
+  return route.steps.map((step) => ROUTE_STEP_LABEL[step.kind] ?? step.kind).join(' → ');
+}
+
+function routeRiskText(risk: number): string {
+  return risk >= 0.5 ? '高风险' : risk >= 0.25 ? '中风险' : '低风险';
+}
+
 function renderRoutes(): void {
   if (allZonesDone() && currentRoom === def.startRoom) {
     out.routes.innerHTML = '<p class="hint">已到入口，撤离完成。</p>';
@@ -584,14 +667,19 @@ function renderRoutes(): void {
     return;
   }
   // 手机首屏必须先告诉玩家：角色在房间里，先选路线过去，进入后才出现方向键。
+  const touch = window.matchMedia('(pointer: coarse)').matches;
+  const hint = touch
+    ? '你在当前房间（地图上的“你”）。点下面的路线卡片进入目标房间；进入后才出现方向键。'
+    : '你在当前房间（地图上的“你”）。先选一条路线进入目标房间；按 1/2/3 选择，进入后才出现方向键。';
   out.routes.innerHTML =
-    '<p class="hint">你在当前房间（地图上的“你”）。先选一条路线进入目标房间；进入后右下角才会出现方向键。</p>' +
+    `<p class="hint">${hint}</p>` +
     routes
       .map((route, index) => {
-        const kinds = route.steps.map((step) => step.kind).join(' → ');
-        return `<button data-route="${index}" aria-label="选择路线 ${index + 1}：${kinds}">
-        <b>${index + 1}. ${kinds}</b>
-        <small>${route.time.toFixed(0)}s · 累计风险 ${route.risk.toFixed(2)}</small>
+        const text = routeStepText(route);
+        return `<button data-route="${index}" aria-label="选择路线 ${index + 1}：${text}">
+        <span class="route-index" aria-hidden="true">${index + 1}</span>
+        <b>${text}</b>
+        <small>${route.time.toFixed(0)} 秒 · ${routeRiskText(route.risk)}</small>
       </button>`;
       })
       .join('');
@@ -810,6 +898,7 @@ function takeRoute(index: number): void {
 
   currentRoom = travel.roomId;
   if (currentRoom === def.targetRoom) visitedTarget = true;
+  syncPanelTab();
   // 抵达目标区域或撤离入口时落在门侧，避免站在火源所在格上承受数倍暴露。
   if (
     currentRoom === targetRoom() ||
@@ -946,12 +1035,17 @@ function updateHud(): void {
     phase = current === 'rescue' ? '搜救' : current === 'evacuate' ? '返回入口' : '撤离完成';
   }
   let residentLabel = '';
+  const compact = window.innerWidth <= 640;
   if (household) {
     const summary = householdSummary(household);
-    residentLabel = `救出 ${summary.rescued}/${summary.total} · 区域 ${summary.done}/${household.zones.length}`;
+    residentLabel = compact
+      ? `救出 ${summary.rescued}/${summary.total}`
+      : `救出 ${summary.rescued}/${summary.total} · 区域 ${summary.done}/${household.zones.length}`;
   } else if (crowd) {
     const remaining = crowd.residents.length - crowd.rescued - crowd.lost;
-    residentLabel = `${crowd.rescued} 救出 · ${crowd.lost} 失去 · ${remaining} 待救`;
+    residentLabel = compact
+      ? `救出 ${crowd.rescued} · 待救 ${remaining}`
+      : `${crowd.rescued} 救出 · ${crowd.lost} 失去 · ${remaining} 待救`;
   }
   paintHud(out, {
     room: roomDisplayName(currentRoom),
@@ -1106,6 +1200,7 @@ function restoreFromSave(save: GameSave): void {
     ? householdSummary(household).rescued
     : crowd?.rescued ?? 0;
   visitedTarget = currentRoom === def.targetRoom || rescuedSoFar > 0;
+  roomLabelCache = roomLabels();
 
   // 工具使用统计不在存档里，恢复后从零开始，避免任务目标被旧局数据误判。
   for (const key of Object.keys(toolUses)) delete toolUses[key];
@@ -1140,6 +1235,7 @@ function restoreFromSave(save: GameSave): void {
   syncResidents();
   refreshTools();
   updateHud();
+  syncPanelTab();
   addLog('已恢复上一局。', 'ok');
 }
 
@@ -1254,7 +1350,8 @@ function renderWorld(dt: number): void {
     targetRoom(),
     routes[0]?.steps.map((step) => step.id) ?? [],
     markers,
-    currentRoom === targetRoom() ? { x: actor.x, z: actor.z } : undefined
+    { x: actor.x, z: actor.z },
+    roomLabelCache
   );
   view.render();
 
