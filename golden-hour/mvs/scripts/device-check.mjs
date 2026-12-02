@@ -169,8 +169,8 @@ try {
     await page.waitForSelector('#routes button', { timeout: 15000 });
     const layout = await page.evaluate(() => {
       const canvas = document.getElementById('building-canvas');
-      // 建筑页使用 2D 娃娃屋画布；WebGL 在首页教学关单独验证。
-      const ctx2d = canvas ? canvas.getContext('2d') : null;
+      const gl = canvas ? canvas.getContext('webgl2') || canvas.getContext('webgl') : null;
+      const stage = window.__ghStage?.debug?.() ?? null;
       const pad = document.getElementById('move-pad');
       const meters = document.getElementById('meters');
       const routes = document.getElementById('routes-panel');
@@ -183,7 +183,9 @@ try {
         viewport: { w: window.innerWidth, h: window.innerHeight },
         scrollWidth: document.documentElement.scrollWidth,
         canvas: canvas ? { w: canvas.width, h: canvas.height } : null,
-        canvas2d: Boolean(ctx2d),
+        stage: document.body.dataset.stage ?? '',
+        webgl: Boolean(gl),
+        stageDebug: stage,
         coarse: window.matchMedia('(pointer: coarse)').matches,
         padVisible: pad ? getComputedStyle(pad).display !== 'none' : false,
         meters: meters ? meters.getBoundingClientRect().toJSON() : null,
@@ -195,7 +197,30 @@ try {
     });
 
     check(profile.name, '建筑画布已渲染', Boolean(layout.canvas && layout.canvas.w > 0));
-    check(profile.name, '2D 画布上下文可用', layout.canvas2d);
+    check(profile.name, '3D 第三人称视图已启用', layout.stage === '3d', layout.stage);
+    check(profile.name, 'WebGL 上下文可用', layout.webgl);
+    check(
+      profile.name,
+      '消防员角色在场景中',
+      Boolean(
+        layout.stageDebug?.char?.visible &&
+          Number.isFinite(layout.stageDebug.char.x) &&
+          Number.isFinite(layout.stageDebug.char.z)
+      )
+    );
+    const camDistance = layout.stageDebug
+      ? Math.hypot(
+          layout.stageDebug.camera.x - layout.stageDebug.char.x,
+          layout.stageDebug.camera.y - layout.stageDebug.char.y,
+          layout.stageDebug.camera.z - layout.stageDebug.char.z
+        )
+      : 0;
+    check(
+      profile.name,
+      '第三人称相机在角色身后',
+      camDistance > 1.2 && camDistance < 9 && layout.stageDebug.camera.y > 0.8,
+      `${camDistance.toFixed(2)} m`
+    );
     check(
       profile.name,
       '页面无横向溢出',
@@ -213,11 +238,11 @@ try {
       Boolean(layout.routes && layout.routes.right <= layout.viewport.w + 1)
     );
     if (profile.hasTouch) {
-      // 手机在入口先把方向键藏起来，避免“按了没反应”；进入目标房间后再出现。
-      check(profile.name, '入口未进目标房间时方向键隐藏', !layout.padVisible);
+      // 任意房间都能走动，入口也直接给方向键，避免“按了没反应”。
+      check(profile.name, '入口即可使用方向键', layout.padVisible);
       check(profile.name, '粗指针媒体查询命中', layout.coarse, String(layout.coarse));
     } else {
-      // 桌面用键盘移动，不显示触屏方向键，避免遮挡地图。
+      // 桌面用键盘移动，不显示触屏方向键，避免遮挡画面。
       check(profile.name, '桌面方向键隐藏（键盘操作）', !layout.padVisible);
     }
     await page.screenshot({ path: join(artifacts, `device-${profile.name}-entry.png`) });
@@ -269,6 +294,34 @@ try {
       { timeout: 15000 }
     );
     check(profile.name, '完成一次救援并计入 1/10', true);
+
+    // 第三人称跟随：键盘前进应同时移动角色与相机。软件渲染帧率很低，
+    // 按住键后等到角色真的位移一帧，再松开，避免用固定等待时间误判。
+    const beforeMove = await page.evaluate(() => window.__ghStage?.debug?.() ?? null);
+    await page.keyboard.down('w');
+    const charMoved = await page
+      .waitForFunction(
+        (prev) => {
+          const stage = window.__ghStage?.debug?.();
+          if (!stage || !prev) return false;
+          return Math.hypot(stage.char.x - prev.x, stage.char.z - prev.z) > 0.05;
+        },
+        { timeout: 8000, polling: 100 },
+        beforeMove?.char ?? null
+      )
+      .then(() => true)
+      .catch(() => false);
+    await page.keyboard.up('w');
+    const afterMove = await page.evaluate(() => window.__ghStage?.debug?.() ?? null);
+    const camMoved =
+      beforeMove && afterMove
+        ? Math.hypot(
+            afterMove.camera.x - beforeMove.camera.x,
+            afterMove.camera.z - beforeMove.camera.z
+          )
+        : 0;
+    check(profile.name, '角色可用键盘移动', charMoved);
+    check(profile.name, '相机跟随角色移动', camMoved > 0.01, `${camMoved.toFixed(2)} m`);
 
     // 直接采样 rAF，避免依赖 HUD 的模拟时钟节流。
     const fps = await page.evaluate(

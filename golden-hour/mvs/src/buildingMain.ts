@@ -62,6 +62,7 @@ import {
 import { findRoutes, type Route } from './sim/nav/graph';
 import { travelRoute } from './sim/nav/travel';
 import { createBuildingView } from './render/buildingView';
+import { createThirdPersonStage, type ThirdPersonStage } from './render/thirdPersonView';
 import { residentMarkers, residentVisualState } from './render/residents';
 import { installDiagnostics } from './app/diagnostics';
 import { createMovementInput } from './app/buildingInput';
@@ -96,7 +97,20 @@ import { createMissionHud, renderMissionHud } from './app/missionHud';
 const diag = installDiagnostics(window);
 
 const canvas = document.getElementById('building-canvas') as HTMLCanvasElement;
-const view = createBuildingView(canvas);
+/** 优先 3D 第三人称；WebGL 不可用时回退到 2D 娃娃屋视图。 */
+const stage3d = createThirdPersonStage(canvas);
+const view2d = stage3d ? null : createBuildingView(canvas);
+document.body.dataset.stage = stage3d ? '3d' : '2d';
+if (stage3d) document.body.classList.add('stage-3d');
+
+declare global {
+  interface Window {
+    __ghStage?: { mode: '3d'; debug: () => ReturnType<ThirdPersonStage['debug']> };
+  }
+}
+if (stage3d) {
+  window.__ghStage = { mode: '3d', debug: () => stage3d.debug() };
+}
 const params = new URLSearchParams(window.location.search);
 /** ?audience=professional（或 pro）切换专业版题库，默认大众版。 */
 const audienceParam = params.get('audience') ?? '';
@@ -363,9 +377,34 @@ function addLog(text: string, kind: 'info' | 'ok' | 'danger' = 'info'): void {
     .join('');
 }
 
+/** 3D 视图的画幅、片名与字幕是 DOM 覆盖层，不占用画布。 */
+const cinemaCaption = document.getElementById('cinema-caption');
+const cinemaIntro = document.getElementById('cinema-intro');
+let captionTimer = 0;
+
+function showCinemaCaption(speaker: string, text: string): void {
+  if (!cinemaCaption) return;
+  cinemaCaption.textContent = `${speaker}：${text}`;
+  cinemaCaption.classList.add('show');
+  window.clearTimeout(captionTimer);
+  captionTimer = window.setTimeout(() => cinemaCaption.classList.remove('show'), 4400);
+}
+
+function showCinemaIntro(): void {
+  if (!cinemaIntro) return;
+  cinemaIntro.classList.add('show');
+  window.setTimeout(() => cinemaIntro.classList.remove('show'), 3000);
+}
+
+function playIntro(): void {
+  if (stage3d) showCinemaIntro();
+  else view2d?.playIntro();
+}
+
 /** 电影字幕与无障碍播报：任务台词、无线电与危险事件。 */
 function showCaption(speaker: string, text: string): void {
-  view.setCaption({ speaker, text, at: performance.now() });
+  if (stage3d) showCinemaCaption(speaker, text);
+  else view2d?.setCaption({ speaker, text, at: performance.now() });
   const sr = document.getElementById('sr-caption');
   if (sr) sr.textContent = `${speaker}：${text}`;
 }
@@ -678,11 +717,11 @@ function renderRoutes(): void {
     out.routes.innerHTML = '<p class="hint">没有可行路线，先休息恢复体力。</p>';
     return;
   }
-  // 手机首屏必须先告诉玩家：角色在房间里，先选路线过去，进入后才出现方向键。
+  // 手机首屏先告诉玩家：角色就在房间里，可直接走动；跨房间用路线卡片。
   const touch = window.matchMedia('(pointer: coarse)').matches;
   const hint = touch
-    ? '你在当前房间（地图上的“你”）。点下面的路线卡片进入目标房间；进入后才出现方向键。'
-    : '你在当前房间（地图上的“你”）。先选一条路线进入目标房间；按 1/2/3 选择，进入后才出现方向键。';
+    ? '角色就在当前房间，方向键可自由走动；点下面的路线卡片进入目标房间。'
+    : '角色就在当前房间，WASD/方向键可自由走动；按 1/2/3 或点路线卡片进入目标房间。';
   out.routes.innerHTML =
     `<p class="hint">${hint}</p>` +
     routes
@@ -1072,8 +1111,8 @@ function updateHud(): void {
     timeSeconds: roomOf(targetRoom()).t,
   });
   renderMission();
-  // 手机端只在目标房间显示方向键，避免入口处按键无反应。
-  document.body.classList.toggle('can-move', currentRoom === targetRoom());
+  // 任意房间都能走动：触屏方向键在未结束、未答题时保持可用。
+  document.body.classList.toggle('can-move', !ended && !quizOpen);
 }
 
 /** 课前测：任务开始时弹出，答题期间暂停固定步推进。 */
@@ -1095,8 +1134,8 @@ function startPreQuiz(): void {
       acc = 0;
       box.classList.remove('show');
       updateHud();
-      // 关闭课前测后播一次开场片名与推镜。
-      view.playIntro();
+      // 关闭课前测后播一次开场片名。
+      playIntro();
     },
   });
 }
@@ -1329,45 +1368,83 @@ let perfFrames = 0;
 let perfElapsed = 0;
 let perfStepMs = 0;
 
+/** 输入在当前房间内始终可用；镜头朝向决定 WASD 的世界方向。 */
+let lastMove: { x: number; z: number } | null = null;
+
+/** 屏幕方向 → 世界方向：按第三人称镜头的水平朝向旋转。 */
+function worldMove(input: { x: number; z: number }): { x: number; z: number } {
+  const yaw = stage3d ? stage3d.cameraYaw() : 0;
+  if (!yaw) return input;
+  const sin = Math.sin(yaw);
+  const cos = Math.cos(yaw);
+  return {
+    x: input.x * cos + input.z * sin,
+    z: -input.x * sin + input.z * cos,
+  };
+}
+
 /** 可变步长更新：移动输入、固定步推进与结算判定。 */
 function updateWorld(dt: number): void {
   // 课前测未关闭时冻结模拟，避免答题期间烟火继续消耗局面。
-  if (ended || quizOpen) return;
-  // 只有进入当前目标区域后才能自由移动；移动方向由键盘/D-pad 合成。
-  const input = currentRoom === targetRoom() ? movement.vector() : null;
-  const moving = input !== null;
-  if (input) moveActor(actor, input.x, input.z, dt);
+  if (ended || quizOpen) {
+    lastMove = null;
+    return;
+  }
+  // 任意房间都能自由走动；跨房间仍用右侧路线卡片。
+  const input = movement.vector();
+  lastMove = input ? worldMove(input) : null;
+  if (lastMove) moveActor(actor, lastMove.x, lastMove.z, dt);
 
   const stepStart = perfMode ? performance.now() : 0;
   acc += dt;
   while (acc >= FIXED_DT) {
     advanceWorld(FIXED_DT);
-    stepActor(actor, roomOf(currentRoom), FIXED_DT, moving);
+    stepActor(actor, roomOf(currentRoom), FIXED_DT, lastMove !== null);
     acc -= FIXED_DT;
   }
   if (perfMode) perfStepMs += performance.now() - stepStart;
   checkOutcome();
 }
 
-/** 每帧渲染：场景、居民标记与性能面板。 */
+/** 每帧渲染：3D 第三人称或 2D 娃娃屋，加性能面板。 */
 function renderWorld(dt: number): void {
-  const snap = snapshotScenario(def, currentRoom, actor);
-  // 多区域合并所有区域的标记；单区域保持原来的唯一人群。
-  const hh = household;
-  const markers = hh
-    ? hh.zones.flatMap((zone) => residentMarkers(hh.crowds[zone.roomId].residents, actor))
-    : residentMarkers(crowd ? crowd.residents : [], actor);
-  view.sync(
-    def.building,
-    snap,
-    currentRoom,
-    targetRoom(),
-    routes[0]?.steps.map((step) => step.id) ?? [],
-    markers,
-    { x: actor.x, z: actor.z },
-    roomLabelCache
-  );
-  view.render();
+  if (stage3d) {
+    // 多区域合并所有区域的标记，只保留当前房间里的居民。
+    const hh = household;
+    const markers = (
+      hh
+        ? hh.zones.flatMap((zone) => residentMarkers(hh.crowds[zone.roomId].residents, actor))
+        : residentMarkers(crowd ? crowd.residents : [], actor)
+    )
+      .filter((marker) => marker.roomId === currentRoom)
+      .map((marker) => ({ x: marker.x, z: marker.z, state: marker.state }));
+    stage3d.sync({
+      room: roomOf(currentRoom),
+      actor,
+      dt,
+      moving: lastMove,
+      markers,
+    });
+    stage3d.render();
+  } else {
+    const snap = snapshotScenario(def, currentRoom, actor);
+    // 多区域合并所有区域的标记；单区域保持原来的唯一人群。
+    const hh = household;
+    const markers = hh
+      ? hh.zones.flatMap((zone) => residentMarkers(hh.crowds[zone.roomId].residents, actor))
+      : residentMarkers(crowd ? crowd.residents : [], actor);
+    view2d!.sync(
+      def.building,
+      snap,
+      currentRoom,
+      targetRoom(),
+      routes[0]?.steps.map((step) => step.id) ?? [],
+      markers,
+      { x: actor.x, z: actor.z },
+      roomLabelCache
+    );
+    view2d!.render();
+  }
 
   // 性能面板：只在 ?perf=1 时显示，避免影响正常 HUD。
   perfFrames += 1;
