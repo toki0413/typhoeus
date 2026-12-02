@@ -47,6 +47,8 @@ export interface ThirdPersonDebug {
   glb: boolean;
   char: { x: number; y: number; z: number; visible: boolean; heading: number };
   camera: { x: number; y: number; z: number };
+  /** 角色视线点投影到画布后的像素坐标，用于验证“角色在画面中央”。 */
+  screen: { x: number; y: number; width: number; height: number };
   yaw: number;
   pitch: number;
   distance: number;
@@ -425,16 +427,12 @@ export function createThirdPersonStage(
     .then((loaded) => {
       if (!loaded || disposed) return;
       const root = loaded.root;
-      // 资产比例不固定：按身高归一化，并把脚底对齐地面、水平居中。
-      const bounds = new THREE.Box3().setFromObject(root);
-      const size = bounds.getSize(new THREE.Vector3());
+      // 资产原点在脚底：只按身高缩放，不按包围盒平移。
+      // 绑定姿势常带不对称（侧持器材、迈步），水平平移会把角色推离镜头中心。
+      const size = new THREE.Box3().setFromObject(root).getSize(new THREE.Vector3());
       if (size.y > 0.001) root.scale.multiplyScalar(1.72 / size.y);
       const normalized = new THREE.Box3().setFromObject(root);
-      root.position.set(
-        -(normalized.min.x + normalized.max.x) / 2,
-        -normalized.min.y,
-        -(normalized.min.z + normalized.max.z) / 2
-      );
+      root.position.y = -normalized.min.y;
       root.traverse((object) => {
         if (object instanceof THREE.Mesh) {
           object.castShadow = true;
@@ -457,7 +455,6 @@ export function createThirdPersonStage(
   let distance = 3.6;
   let camReady = false;
   const camPos = new THREE.Vector3();
-  const lookTarget = new THREE.Vector3();
   let lastActorX = Number.NaN;
   let lastActorZ = Number.NaN;
 
@@ -560,17 +557,17 @@ export function createThirdPersonStage(
     if (horizontal < 1.2) desired.y += (1.2 - horizontal) * 1.1;
     desired.y = clamp(desired.y, 0.75, WALL_H + 2.6);
 
+    // 只平滑相机位置；视线每帧直接锁定角色当前位置。
+    // 若连视线一起平滑，角色移动时会滞后于镜头，画面上就会偏离中心。
     const look = new THREE.Vector3(px, targetY, pz);
     if (!camReady || snap) {
       camPos.copy(desired);
-      lookTarget.copy(look);
       camReady = true;
     } else {
       camPos.lerp(desired, 1 - Math.exp(-9 * dt));
-      lookTarget.lerp(look, 1 - Math.exp(-13 * dt));
     }
     camera.position.copy(camPos);
-    camera.lookAt(lookTarget);
+    camera.lookAt(look);
 
     // 只看相机在哪一侧：在墙外就隐藏该墙，让第三人称镜头能看进房间。
     for (const side of wallSides) {
@@ -713,6 +710,14 @@ export function createThirdPersonStage(
   }
 
   function debug(): ThirdPersonDebug {
+    camera.updateMatrixWorld();
+    const width = canvas.clientWidth || window.innerWidth || 1;
+    const height = canvas.clientHeight || window.innerHeight || 1;
+    const projected = new THREE.Vector3(
+      playerRoot.position.x,
+      1.05,
+      playerRoot.position.z
+    ).project(camera);
     return {
       mode: '3d',
       glb: Boolean(model),
@@ -724,6 +729,12 @@ export function createThirdPersonStage(
         heading,
       },
       camera: { x: camera.position.x, y: camera.position.y, z: camera.position.z },
+      screen: {
+        x: ((projected.x + 1) / 2) * width,
+        y: ((1 - projected.y) / 2) * height,
+        width,
+        height,
+      },
       yaw,
       pitch,
       distance,

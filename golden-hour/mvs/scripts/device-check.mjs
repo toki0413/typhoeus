@@ -221,6 +221,19 @@ try {
       camDistance > 1.2 && camDistance < 9 && layout.stageDebug.camera.y > 0.8,
       `${camDistance.toFixed(2)} m`
     );
+    const initialScreen = layout.stageDebug?.screen ?? null;
+    const initiallyCentered = initialScreen
+      ? Math.abs(initialScreen.x - initialScreen.width / 2) <=
+        Math.max(2, initialScreen.width * 0.02)
+      : false;
+    check(
+      profile.name,
+      '角色保持在画面水平中央',
+      initiallyCentered,
+      initialScreen
+        ? `${initialScreen.x.toFixed(0)} / ${initialScreen.width}`
+        : '无投影数据'
+    );
     check(
       profile.name,
       '页面无横向溢出',
@@ -322,6 +335,17 @@ try {
         : 0;
     check(profile.name, '角色可用键盘移动', charMoved);
     check(profile.name, '相机跟随角色移动', camMoved > 0.01, `${camMoved.toFixed(2)} m`);
+    const movingScreen = afterMove?.screen ?? null;
+    const centeredWhileMoving = movingScreen
+      ? Math.abs(movingScreen.x - movingScreen.width / 2) <=
+        Math.max(2, movingScreen.width * 0.02)
+      : false;
+    check(
+      profile.name,
+      '移动后角色仍在画面中央',
+      centeredWhileMoving,
+      movingScreen ? `${movingScreen.x.toFixed(0)} / ${movingScreen.width}` : '无投影数据'
+    );
 
     // 直接采样 rAF，避免依赖 HUD 的模拟时钟节流。
     const fps = await page.evaluate(
