@@ -1,0 +1,200 @@
+{
+  "title": "应急科普学习效果验证报告（合成演练）",
+  "date": "2026-12-02",
+  "synthetic": true,
+  "note": "合成样本，仅用于验证统计与报告管线；真实 20–30 人验证按 learning-validation-plan.md 执行。",
+  "records": [
+    {
+      "id": "P01",
+      "audience": "public",
+      "pre": 2,
+      "post": 4,
+      "transfer": 3,
+      "completed": true
+    },
+    {
+      "id": "P02",
+      "audience": "public",
+      "pre": 3,
+      "post": 5,
+      "transfer": 4,
+      "completed": true
+    },
+    {
+      "id": "P03",
+      "audience": "public",
+      "pre": 4,
+      "post": 5,
+      "transfer": 4,
+      "completed": true
+    },
+    {
+      "id": "P04",
+      "audience": "public",
+      "pre": 1,
+      "post": 3,
+      "transfer": 1,
+      "completed": true
+    },
+    {
+      "id": "P05",
+      "audience": "public",
+      "pre": 2,
+      "post": 3,
+      "transfer": 2,
+      "completed": true
+    },
+    {
+      "id": "P06",
+      "audience": "public",
+      "pre": 3,
+      "post": 5,
+      "transfer": 4,
+      "completed": true
+    },
+    {
+      "id": "P07",
+      "audience": "public",
+      "pre": 4,
+      "post": 4,
+      "transfer": 3,
+      "completed": true
+    },
+    {
+      "id": "P08",
+      "audience": "public",
+      "pre": 1,
+      "post": 3,
+      "transfer": 1,
+      "completed": true
+    },
+    {
+      "id": "P09",
+      "audience": "public",
+      "pre": 2,
+      "post": 4,
+      "transfer": 3,
+      "completed": true
+    },
+    {
+      "id": "P10",
+      "audience": "public",
+      "pre": 3,
+      "post": 4,
+      "transfer": 3,
+      "completed": true
+    },
+    {
+      "id": "P11",
+      "audience": "public",
+      "pre": 4,
+      "post": 5,
+      "transfer": 4,
+      "completed": false
+    },
+    {
+      "id": "P12",
+      "audience": "public",
+      "pre": 1,
+      "post": 3,
+      "transfer": 1,
+      "completed": true
+    },
+    {
+      "id": "P13",
+      "audience": "public",
+      "pre": 2,
+      "post": 4,
+      "transfer": 3,
+      "completed": true
+    },
+    {
+      "id": "P14",
+      "audience": "public",
+      "pre": 3,
+      "post": 3,
+      "transfer": 2,
+      "completed": true
+    },
+    {
+      "id": "P15",
+      "audience": "public",
+      "pre": 4,
+      "post": 5,
+      "transfer": 4,
+      "completed": true
+    },
+    {
+      "id": "P16",
+      "audience": "public",
+      "pre": 1,
+      "post": 3,
+      "transfer": 1,
+      "completed": true
+    },
+    {
+      "id": "P17",
+      "audience": "professional",
+      "pre": 2,
+      "post": 4,
+      "transfer": 3,
+      "completed": true
+    },
+    {
+      "id": "P18",
+      "audience": "professional",
+      "pre": 3,
+      "post": 5,
+      "transfer": 4,
+      "completed": true
+    },
+    {
+      "id": "P19",
+      "audience": "professional",
+      "pre": 4,
+      "post": 5,
+      "transfer": 4,
+      "completed": true
+    },
+    {
+      "id": "P20",
+      "audience": "professional",
+      "pre": 1,
+      "post": 2,
+      "transfer": 1,
+      "completed": true
+    },
+    {
+      "id": "P21",
+      "audience": "professional",
+      "pre": 2,
+      "post": 2,
+      "transfer": 2,
+      "completed": true
+    },
+    {
+      "id": "P22",
+      "audience": "professional",
+      "pre": 3,
+      "post": 5,
+      "transfer": 4,
+      "completed": false
+    },
+    {
+      "id": "P23",
+      "audience": "professional",
+      "pre": 4,
+      "post": 5,
+      "transfer": 4,
+      "completed": true
+    },
+    {
+      "id": "P24",
+      "audience": "professional",
+      "pre": 1,
+      "post": 3,
+      "transfer": 1,
+      "completed": true
+    }
+  ]
+}

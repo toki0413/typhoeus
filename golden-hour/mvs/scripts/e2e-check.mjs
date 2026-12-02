@@ -153,6 +153,34 @@ try {
     );
   }
 
+  // 专业版题库：提交课前测后应显示 6 条矩阵与待审标记。
+  await page.goto(
+    `${server.url}building.html?mission=welcome-202&audience=professional&zones=multi&seed=1`,
+    { waitUntil: 'networkidle0', timeout: 30000 }
+  );
+  await page
+    .waitForFunction(() => document.getElementById('quiz')?.classList.contains('show'), {
+      timeout: 10000,
+    })
+    .catch(() => undefined);
+  if (await page.$eval('#quiz', (node) => node.classList.contains('show'))) {
+    for (let index = 0; index < 5; index += 1) {
+      await page.click(`#quiz [data-question="${index}"] input[value="1"]`);
+    }
+    await page.click('#quiz [data-quiz-action="submit"]');
+    await page.waitForSelector('#quiz .quiz-result .quiz-score', { timeout: 5000 });
+    const proScore = await page.$eval('#quiz .quiz-score', (node) => node.textContent ?? '');
+    check('专业版课前测可提交', /课前测 \d\/5/.test(proScore), proScore);
+    const proMatrix = await page.$$eval('#quiz .quiz-matrix li', (nodes) => nodes.length);
+    check('专业版展示 6 条学习矩阵', proMatrix === 6, String(proMatrix));
+    const proText = await page.$eval('#quiz .quiz-card', (node) => node.textContent ?? '');
+    check(
+      '专业版标注待消防专家复核',
+      proText.includes('专业版') && proText.includes('待消防专家复核')
+    );
+    await page.click('#quiz [data-quiz-action="enter"]');
+  }
+
   check('无页面级异常', errors.length === 0, errors.join(' | '));
   await screenshot(page, 'e2e-multi');
 } catch (error) {

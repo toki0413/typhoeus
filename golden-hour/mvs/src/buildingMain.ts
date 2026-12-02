@@ -31,6 +31,7 @@ import {
 } from './sim/agents/household';
 import { LAYOUTS, layoutById, layoutFireProfile } from './content/layouts';
 import { MISSIONS, missionById, type MissionContext } from './content/missions';
+import type { LearningAudience } from './content/learning';
 import { buildingToolActions, type BuildingToolAction } from './app/buildingTools';
 import { runPhase, zoneLabel, zoneStatuses } from './app/zonePlan';
 import { isUnlocked, loadProgress, recordRun, saveProgress } from './app/progress';
@@ -97,6 +98,10 @@ const diag = installDiagnostics(window);
 const canvas = document.getElementById('building-canvas') as HTMLCanvasElement;
 const view = createBuildingView(canvas);
 const params = new URLSearchParams(window.location.search);
+/** ?audience=professional（或 pro）切换专业版题库，默认大众版。 */
+const audienceParam = params.get('audience') ?? '';
+const audience: LearningAudience =
+  audienceParam === 'professional' || audienceParam === 'pro' ? 'professional' : 'public';
 /** 手工任务优先：选择任务时直接使用其户型，不受解锁限制。 */
 const mission = missionById(params.get('mission') ?? '');
 /** 从查询串选择户型；未解锁或未知 id 回退到第一个已解锁户型。 */
@@ -959,6 +964,8 @@ function startPreQuiz(): void {
   box.classList.add('show');
   openQuiz(box, {
     mode: 'pre',
+    audience,
+    mission: mission ?? null,
     onSubmit: (result) => {
       preQuizResult = result;
     },
@@ -976,7 +983,12 @@ function startPostQuiz(): void {
   const box = document.getElementById('outcome-quiz');
   if (!box) return;
   box.innerHTML = '';
-  openQuiz(box, { mode: 'post', preResult: preQuizResult });
+  openQuiz(box, {
+    mode: 'post',
+    audience,
+    mission: mission ?? null,
+    preResult: preQuizResult,
+  });
 }
 
 function checkOutcome(): void {
@@ -1344,6 +1356,7 @@ continueBtn?.addEventListener('click', () => {
 addLog(`到场：入口。目标 ${targetRoom()}，楼梯、消防梯、破拆三条路线。`);
 for (const line of BRIEFING) addLog(`【${line.speaker}】${line.text}`);
 if (mission) addLog(`【任务】${mission.label}：${mission.brief}`, 'info');
+if (audience === 'professional') addLog('前后测使用专业版题库。', 'info');
 renderZones();
 recalcRoutes();
 syncResidents();

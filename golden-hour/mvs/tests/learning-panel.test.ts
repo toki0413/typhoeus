@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi } from 'vitest';
-import { QUIZ_QUESTIONS } from '../src/content/learning';
+import { QUIZ_QUESTIONS, PRO_QUIZ_QUESTIONS } from '../src/content/learning';
+import { MISSIONS } from '../src/content/missions';
 import { answerQuestion, createQuizState, submitQuiz, type QuizResult } from '../src/app/learningQuiz';
 import { openQuiz } from '../src/app/learningPanel';
 
@@ -116,5 +117,47 @@ describe('前后测面板', () => {
 
     expect(box.textContent).toContain('课后测 5/5');
     expect(box.textContent).not.toContain('课前');
+  });
+});
+
+describe('专业版与复盘联动', () => {
+  it('专业版使用专业题库并渲染 6 条矩阵与审校状态', () => {
+    const box = mount();
+    openQuiz(box, { mode: 'pre', audience: 'professional' });
+    expect(box.querySelectorAll('fieldset.quiz-q')).toHaveLength(PRO_QUIZ_QUESTIONS.length);
+    expect(box.textContent).toContain('专业版');
+
+    PRO_QUIZ_QUESTIONS.forEach((question, index) => {
+      pick(box, index, question.answerIndex);
+    });
+    submit(box);
+
+    expect(box.querySelectorAll('.quiz-matrix li')).toHaveLength(6);
+    expect(box.textContent).toContain('待消防专家复核');
+  });
+
+  it('错题会映射到当前任务的目标与复盘建议', () => {
+    const box = mount();
+    openQuiz(box, { mode: 'post', preResult: null, mission: MISSIONS[0] });
+    QUIZ_QUESTIONS.forEach((question, index) => {
+      pick(box, index, question.misconceptionIndex);
+    });
+    submit(box);
+
+    expect(box.textContent).toContain('错题复盘');
+    expect(box.textContent).toContain('复盘联动');
+    expect(box.textContent).toContain('进入 202 客厅');
+    expect(box.textContent).toContain('返回入口撤离');
+  });
+
+  it('全对时不出现错题复盘', () => {
+    const box = mount();
+    openQuiz(box, { mode: 'post', preResult: null, mission: MISSIONS[0] });
+    QUIZ_QUESTIONS.forEach((question, index) => {
+      pick(box, index, question.answerIndex);
+    });
+    submit(box);
+
+    expect(box.textContent).not.toContain('错题复盘');
   });
 });

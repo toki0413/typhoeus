@@ -5,9 +5,14 @@
 
 import {
   DISCLAIMER,
-  LEARNING_MATRIX,
+  REVIEW_NOTICE,
+  matrixForAudience,
   learningTopicById,
+  quizQuestionsForAudience,
+  topicLessonLink,
+  type LearningAudience,
 } from '../content/learning';
+import type { MissionDefinition } from '../content/missions';
 import {
   answerQuestion,
   createQuizState,
@@ -20,8 +25,12 @@ import {
 
 export interface QuizOptions {
   mode: 'pre' | 'post';
+  /** 使用大众版还是专业版题库；默认大众版。 */
+  audience?: LearningAudience;
   /** 后测时传入课前成绩，用于展示“课前 X → 课后 Y”；跳过前测时传 null。 */
   preResult?: QuizResult | null;
+  /** 当前任务，用于把错题映射到任务目标；自由演练可不传。 */
+  mission?: MissionDefinition | null;
   onSubmit?: (result: QuizResult) => void;
   onClose?: () => void;
 }
@@ -48,12 +57,17 @@ function escapeHtml(text: string): string {
 export function openQuiz(container: HTMLElement, options: QuizOptions): QuizHandle {
   quizSeq += 1;
   const prefix = `quiz-${quizSeq}`;
-  const state = createQuizState();
+  const audience: LearningAudience = options.audience ?? 'public';
+  const audienceLabel = audience === 'professional' ? '专业版' : '大众版';
+  const state = createQuizState(quizQuestionsForAudience(audience));
   const controller = new AbortController();
   const previousFocus = (typeof document !== 'undefined' ? document.activeElement : null) as HTMLElement | null;
   let closed = false;
 
-  const titleText = options.mode === 'pre' ? '课前测 · 先摸个底' : '课后测 · 看看学会了什么';
+  const titleText =
+    options.mode === 'pre'
+      ? `课前测 · 先摸个底（${audienceLabel}）`
+      : `课后测 · 看看学会了什么（${audienceLabel}）`;
   const introText =
     options.mode === 'pre'
       ? '5 道单选题，用来记录演练前的判断。跳过不影响开始。'
@@ -93,7 +107,7 @@ export function openQuiz(container: HTMLElement, options: QuizOptions): QuizHand
               : ''
           }
         </div>
-        <p class="quiz-note">${DISCLAIMER}</p>
+        <p class="quiz-note">${DISCLAIMER} ${REVIEW_NOTICE}</p>
       </form>
       <div class="quiz-result" aria-live="polite"></div>
     </div>`;
@@ -135,35 +149,84 @@ export function openQuiz(container: HTMLElement, options: QuizOptions): QuizHand
           item.choice >= 0 ? question.options[item.choice] : '未作答';
         const answer = question.options[item.answerIndex];
         const topic = learningTopicById(item.topicId);
+        const link = topicLessonLink(item.topicId);
+        // 错题才做复盘联动；答对不额外堆信息。
+        const linkedTitles =
+          link && options.mission
+            ? link.objectiveIds
+                .map(
+                  (id) =>
+                    options.mission?.objectives.find((objective) => objective.id === id)
+                      ?.title
+                )
+                .filter((title): title is string => Boolean(title))
+            : [];
+        const linkHtml =
+          !item.correct && link
+            ? `<span class="quiz-link">复盘联动：${
+                linkedTitles.length
+                  ? `关联目标「${escapeHtml(linkedTitles.join('、'))}」；`
+                  : ''
+              }${escapeHtml(link.debrief)}</span>`
+            : '';
         return `<li class="${item.correct ? 'ok' : 'bad'}">
           <b>${item.correct ? '✓' : '✗'}</b> ${escapeHtml(item.prompt)}
           <span>你的选择：${escapeHtml(chosen)} · 正确答案：${escapeHtml(answer)}</span>
           <span>${escapeHtml(item.explanation)}</span>
           ${topic ? `<span class="quiz-topic">知识点：${escapeHtml(topic.title)}</span>` : ''}
+          ${linkHtml}
         </li>`;
       })
       .join('');
 
-    const matrix = LEARNING_MATRIX.map(
-      (topic) => `<li>
+    // 错题复盘汇总：按知识点去重，指出关联任务目标。
+    const wrongLinks = result.items
+      .filter((item) => !item.correct)
+      .map((item) => {
+        const topic = learningTopicById(item.topicId);
+        const link = topicLessonLink(item.topicId);
+        if (!topic || !link) return '';
+        const titles = link.objectiveIds
+          .map(
+            (id) =>
+              options.mission?.objectives.find((objective) => objective.id === id)?.title
+          )
+          .filter((title): title is string => Boolean(title));
+        return `<li><b>${escapeHtml(topic.title)}</b>${
+          titles.length ? ` → 关联目标「${escapeHtml(titles.join('、'))}」` : ''
+        }<span>${escapeHtml(link.debrief)}</span></li>`;
+      })
+      .filter(Boolean)
+      .join('');
+
+    const matrix = matrixForAudience(audience)
+      .map((topic) => {
+        const reviewText =
+          topic.review.status === 'reviewed'
+            ? `已复核${topic.review.reviewer ? `：${topic.review.reviewer}` : ''}`
+            : '待消防专家复核';
+        return `<li>
         <b>${escapeHtml(topic.title)}</b>
         <span>常见误区：${escapeHtml(topic.misconception)}</span>
         <span>正确做法：${escapeHtml(topic.correct)}</span>
         <span>现实后果：${escapeHtml(topic.reality)}</span>
-      </li>`
-    ).join('');
+        <span class="quiz-review-state">审校：${escapeHtml(reviewText)}</span>
+      </li>`;
+      })
+      .join('');
 
     resultBox.innerHTML = `
       <p class="quiz-score">${scoreLine}</p>
       <ul class="quiz-review">${review}</ul>
-      <h3>本关学习矩阵</h3>
+      ${wrongLinks ? `<h3>错题复盘</h3><ul class="quiz-links">${wrongLinks}</ul>` : ''}
+      <h3>本关学习矩阵（${audienceLabel}）</h3>
       <ul class="quiz-matrix">${matrix}</ul>
       ${
         options.mode === 'pre'
           ? '<button type="button" data-quiz-action="enter">开始演练</button>'
           : ''
       }
-      <p class="quiz-note">${DISCLAIMER}</p>`;
+      <p class="quiz-note">${DISCLAIMER} ${REVIEW_NOTICE}</p>`;
   }
 
   function doSubmit(): void {
