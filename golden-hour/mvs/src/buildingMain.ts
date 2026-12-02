@@ -363,6 +363,13 @@ function addLog(text: string, kind: 'info' | 'ok' | 'danger' = 'info'): void {
     .join('');
 }
 
+/** 电影字幕与无障碍播报：任务台词、无线电与危险事件。 */
+function showCaption(speaker: string, text: string): void {
+  view.setCaption({ speaker, text, at: performance.now() });
+  const sr = document.getElementById('sr-caption');
+  if (sr) sr.textContent = `${speaker}：${text}`;
+}
+
 function roomOf(id: string) {
   return def.building.rooms[id].room;
 }
@@ -504,6 +511,7 @@ function flushMissionBeats(): void {
   const t = roomOf(targetRoom()).t;
   for (const beat of stepMissionScript(missionScript, t)) {
     addLog(`【${beat.speaker}】${beat.text}`, beat.kind ?? 'info');
+    showCaption(beat.speaker, beat.text);
   }
 }
 
@@ -524,7 +532,10 @@ function flushDirectorEvents(): void {
   for (; seenEvents < director.events.length; seenEvents++) {
     const event: DirectorEvent = director.events[seenEvents];
     addLog(event.detail, event.kind === 'collapse' ? 'danger' : 'info');
-    if (event.kind === 'collapse') recalcRoutes();
+    if (event.kind === 'collapse') {
+      showCaption('现场', event.detail);
+      recalcRoutes();
+    }
   }
 }
 
@@ -576,6 +587,7 @@ function sampleRun(): void {
     const line = RADIO_LINES[radioCursor];
     radioCursor += 1;
     addLog(`【${line.speaker}】${line.text}`);
+    showCaption(line.speaker, line.text);
   }
 }
 
@@ -1083,6 +1095,8 @@ function startPreQuiz(): void {
       acc = 0;
       box.classList.remove('show');
       updateHud();
+      // 关闭课前测后播一次开场片名与推镜。
+      view.playIntro();
     },
   });
 }

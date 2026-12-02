@@ -2,6 +2,12 @@ import type { BuildingGraph } from '../sim/spatial/rooms';
 import type { ScenarioSnapshot } from '../sim/spatial/scene';
 import type { ResidentMarker, ResidentVisualState } from './residents';
 
+export interface CinemaCaption {
+  speaker: string;
+  text: string;
+  at: number;
+}
+
 export interface BuildingView {
   sync(
     graph: BuildingGraph,
@@ -13,6 +19,10 @@ export interface BuildingView {
     playerLocal?: { x: number; z: number },
     roomLabels?: Record<string, string>
   ): void;
+  /** 任务台词/无线电：以电影字幕形式叠在画面上。 */
+  setCaption(caption: CinemaCaption | null): void;
+  /** 开场片名：课前测关闭后调用一次。 */
+  playIntro(): void;
   render(): void;
   resize(): void;
   roomAt(px: number, py: number): string | null;
@@ -80,11 +90,28 @@ function shortRoomName(label: string): string {
   return stripped || label;
 }
 
+function easeInOutCubic(t: number): number {
+  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+}
+
+function lerp(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
+}
+
 export function createBuildingView(canvas: HTMLCanvasElement): BuildingView {
   const ctx = canvas.getContext('2d');
   let dpr = 1;
   let rects: { id: string; x: number; y: number; w: number; h: number }[] = [];
   let centers: Record<string, { x: number; y: number }> = {};
+  // 电影化取景：镜头在房间/楼层之间平滑推移。
+  let caption: CinemaCaption | null = null;
+  let introAt: number | null = null;
+  let cam = { x: 0, y: 0, w: 1, h: 1 };
+  let camFrom = { ...cam };
+  let camTo = { ...cam };
+  let camStart = 0;
+  let camKey = '';
+  let camReady = false;
 
   function resize(): void {
     dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -153,6 +180,63 @@ export function createBuildingView(canvas: HTMLCanvasElement): BuildingView {
         centers[id] = { x: x + cw / 2, y: y + ch / 2 };
       });
     });
+
+    // 电影化取景：入口广角，目标房间推近；房间变化时 700ms 平滑过渡。
+    const focusRect =
+      rects.find((item) => item.id === currentRoom) ?? { x: 0, y: 0, w, h };
+    const inTarget = currentRoom === targetRoom;
+    let viewW = Math.min(
+      w,
+      Math.max(focusRect.w * (inTarget ? 2.1 : 2.8), w * (inTarget ? 0.52 : 0.74))
+    );
+    let viewH = viewW / (w / h);
+    if (viewH > h) {
+      viewH = h;
+      viewW = viewH * (w / h);
+    }
+    const focusX = focusRect.x + focusRect.w / 2;
+    const focusY = focusRect.y + focusRect.h / 2;
+    const nextCam = {
+      x: Math.min(Math.max(0, focusX - viewW / 2), Math.max(0, w - viewW)),
+      y: Math.min(Math.max(0, focusY - viewH / 2), Math.max(0, h - viewH)),
+      w: viewW,
+      h: viewH,
+    };
+    const now = performance.now();
+    const key = `${currentRoom}|${inTarget ? 1 : 0}`;
+    if (!camReady) {
+      cam = { ...nextCam };
+      camFrom = { ...nextCam };
+      camTo = { ...nextCam };
+      camStart = now;
+      camKey = key;
+      camReady = true;
+    } else if (key !== camKey) {
+      camFrom = { ...cam };
+      camTo = { ...nextCam };
+      camStart = now;
+      camKey = key;
+    } else {
+      camTo = { ...nextCam };
+    }
+    const progress = Math.min(1, (now - camStart) / 700);
+    const eased = easeInOutCubic(progress);
+    cam = {
+      x: lerp(camFrom.x, camTo.x, eased),
+      y: lerp(camFrom.y, camTo.y, eased),
+      w: lerp(camFrom.w, camTo.w, eased),
+      h: lerp(camFrom.h, camTo.h, eased),
+    };
+    const camScale = w / Math.max(1, cam.w);
+    ctx.save();
+    ctx.setTransform(
+      camScale,
+      0,
+      0,
+      camScale,
+      -cam.x * camScale,
+      -cam.y * camScale
+    );
 
     // 房间连接线：非路线更淡、虚线，只做空间提示。
     for (const link of graph.links) {
@@ -285,14 +369,89 @@ export function createBuildingView(canvas: HTMLCanvasElement): BuildingView {
       ctx.arc(px, py, 4 * dpr, 0, Math.PI * 2);
       ctx.fill();
     }
+
+    ctx.restore();
+
+    // 影院画幅、暗角与金色细线。
+    const bar = Math.max(14 * dpr, h * 0.055);
+    ctx.fillStyle = '#05070a';
+    ctx.fillRect(0, 0, w, bar);
+    ctx.fillRect(0, h - bar, w, bar);
+    ctx.fillStyle = 'rgba(229, 181, 103, 0.35)';
+    ctx.fillRect(0, bar, w, Math.max(1, dpr));
+    ctx.fillRect(0, h - bar - Math.max(1, dpr), w, Math.max(1, dpr));
+    const vignette = ctx.createRadialGradient(
+      w / 2,
+      h / 2,
+      Math.min(w, h) * 0.2,
+      w / 2,
+      h / 2,
+      Math.max(w, h) * 0.72
+    );
+    vignette.addColorStop(0, 'rgba(0, 0, 0, 0)');
+    vignette.addColorStop(1, 'rgba(0, 0, 0, 0.5)');
+    ctx.fillStyle = vignette;
+    ctx.fillRect(0, 0, w, h);
+
+    // 开场片名：课前测关闭后 3 秒淡出。
+    if (introAt !== null) {
+      const elapsed = now - introAt;
+      if (elapsed < 3000) {
+        const phase = elapsed / 3000;
+        const alpha =
+          phase < 0.15 ? phase / 0.15 : phase > 0.75 ? 1 - (phase - 0.75) / 0.25 : 1;
+        ctx.globalAlpha = Math.max(0, alpha);
+        ctx.fillStyle = 'rgba(5, 7, 10, 0.6)';
+        ctx.fillRect(0, bar, w, h - bar * 2);
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = '#e5b567';
+        ctx.font = `700 ${Math.min(30 * dpr, w * 0.075)}px "Noto Sans SC", sans-serif`;
+        ctx.fillText('黄金时刻', w / 2, h / 2 - 16 * dpr);
+        ctx.fillStyle = '#f2efe9';
+        ctx.font = `600 ${Math.min(13 * dpr, w * 0.035)}px "Noto Sans SC", sans-serif`;
+        ctx.fillText('火场救援 · 每一次选择都有代价', w / 2, h / 2 + 18 * dpr);
+        ctx.globalAlpha = 1;
+      }
+    }
+
+    // 任务台词/无线电字幕。
+    if (caption) {
+      const elapsed = now - caption.at;
+      if (elapsed >= 0 && elapsed < 4500) {
+        const alpha =
+          elapsed > 3700 ? Math.max(0, 1 - (elapsed - 3700) / 800) : 1;
+        ctx.globalAlpha = alpha;
+        const text = `${caption.speaker}：${caption.text}`;
+        ctx.font = `600 ${Math.max(11 * dpr, Math.min(13 * dpr, w * 0.012))}px "Noto Sans SC", sans-serif`;
+        const boxW = Math.min(w * 0.86, ctx.measureText(text).width + 28 * dpr);
+        const boxH = 34 * dpr;
+        const bx = (w - boxW) / 2;
+        const by = h - bar - boxH - 10 * dpr;
+        ctx.fillStyle = 'rgba(5, 7, 10, 0.78)';
+        roundedRect(ctx, bx, by, boxW, boxH, 8 * dpr);
+        ctx.fill();
+        ctx.fillStyle = '#e5b567';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(
+          fitText(ctx, text, boxW - 28 * dpr),
+          bx + 14 * dpr,
+          by + boxH / 2
+        );
+        ctx.globalAlpha = 1;
+      }
+    }
   }
 
   function render(): void {}
 
   function roomAt(px: number, py: number): string | null {
     const dpr = canvas.width / (canvas.clientWidth || window.innerWidth);
-    const x = px * dpr;
-    const y = py * dpr;
+    // 屏幕坐标先按当前镜头缩放/平移还原到地图世界坐标。
+    const scale = canvas.width / Math.max(1, cam.w);
+    const x = (px * dpr) / scale + cam.x;
+    const y = (py * dpr) / scale + cam.y;
     for (let i = rects.length - 1; i >= 0; i--) {
       const r = rects[i];
       if (x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h) return r.id;
@@ -300,5 +459,13 @@ export function createBuildingView(canvas: HTMLCanvasElement): BuildingView {
     return null;
   }
 
-  return { sync, render, resize, roomAt };
+  function setCaption(next: CinemaCaption | null): void {
+    caption = next;
+  }
+
+  function playIntro(): void {
+    introAt = performance.now();
+  }
+
+  return { sync, render, resize, roomAt, setCaption, playIntro };
 }
