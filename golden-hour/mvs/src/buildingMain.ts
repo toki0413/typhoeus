@@ -69,6 +69,7 @@ import { installDiagnostics } from './app/diagnostics';
 import { createMovementInput } from './app/buildingInput';
 import { createBuildingAudio } from './audio/buildingAudio';
 import { STANCE_LABEL, nextStance } from './app/stance';
+import { nearestProp, roomProps, type RoomProp } from './app/roomProps';
 import { DEFAULT_SETTINGS, loadSettings, saveSettings } from './app/prefs';
 import {
   bestStorageKey,
@@ -251,6 +252,20 @@ let director = createDirector(seed);
 let missionScript = mission ? createMissionScript(mission) : null;
 /** 按 verb id 统计成功工具使用次数，供任务目标判定。 */
 const toolUses: Record<string, number> = {};
+/** 本局已取用的房间补给点；一次性，换房间不重置。 */
+const usedProps = new Set<string>();
+
+/** 当前房间的补给点，叠加本局取用状态。 */
+function currentProps(): RoomProp[] {
+  return roomProps(currentRoom);
+}
+
+/** 角色脚边可用的补给点；已取用或距离过远返回 null。 */
+function nearestUsableProp(): RoomProp | null {
+  if (!stage3d || ended || quizOpen || fadeLock) return null;
+  const prop = nearestProp(currentProps(), actor.x, actor.z);
+  return prop && !usedProps.has(prop.id) ? prop : null;
+}
 /** 固定风向日程：按模拟时间触发，每条只生效一次。 */
 const WIND_SCHEDULE = [
   { at: 15, x: 1, y: 0, speed: 0.7 },
@@ -1028,49 +1043,90 @@ function exitVerb(kind: RoomLink['kind']): string {
   return '开门';
 }
 
-/** 根据角色与出口的位置显示/隐藏世界内交互提示。 */
+/** 根据角色与出口/补给点的位置显示/隐藏世界内交互提示。 */
 function updateInteract(): void {
   if (!stage3d) return;
   const link = quizOpen || ended || fadeLock ? null : nextLink();
   stage3d.setExit(link ? { linkId: link.id, kind: link.kind } : null);
-  if (!link || !interactButton) {
-    interactButton?.classList.remove('show');
-    return;
+  if (!interactButton) return;
+
+  let label: string | null = null;
+  if (link) {
+    const state = stage3d.exitState(actor);
+    if (state.near) {
+      const nextRoom = link.a === currentRoom ? link.b : link.a;
+      const target = roomDisplayName(nextRoom);
+      if (link.kind === 'door') label = state.open ? `进入 · ${target}` : `开门 · ${target}`;
+      else if (link.kind === 'stair') label = `上楼 · ${target}`;
+      else label = `${exitVerb(link.kind)} · ${target}`;
+    }
+  }
+  if (!label) {
+    const prop = nearestUsableProp();
+    if (prop) label = prop.label;
   }
 
-  const state = stage3d.exitState(actor);
-  if (!state.near) {
+  if (!label) {
     interactButton.classList.remove('show');
     return;
   }
-
-  const nextRoom = link.a === currentRoom ? link.b : link.a;
-  const target = roomDisplayName(nextRoom);
-  let label: string;
-  if (link.kind === 'door') label = state.open ? `进入 · ${target}` : `开门 · ${target}`;
-  else if (link.kind === 'stair') label = `上楼 · ${target}`;
-  else label = `${exitVerb(link.kind)} · ${target}`;
-
   if (interactLabel && interactLabel.textContent !== label) interactLabel.textContent = label;
   interactButton.setAttribute('aria-label', label);
   interactButton.classList.add('show');
 }
 
-/** E 键 / 点击提示：先开门，再进入；楼梯与窗直接进入。 */
+/** E 键 / 点击提示：先开门，再进入；楼梯与窗直接进入；脚边有补给时优先取用。 */
 function interact(): void {
   if (!stage3d || ended || quizOpen || fadeLock) return;
   const link = nextLink();
-  if (!link) return;
-  const state = stage3d.exitState(actor);
-  if (!state.near) return;
-  if (!state.open) {
-    stage3d.openExit();
-    audio.cue('door');
-    addLog('门已打开。', 'ok');
-    updateInteract();
-    return;
+  if (link) {
+    const state = stage3d.exitState(actor);
+    if (state.near) {
+      if (!state.open) {
+        stage3d.openExit();
+        audio.cue('door');
+        addLog('门已打开。', 'ok');
+        updateInteract();
+        return;
+      }
+      takeLink(link);
+      return;
+    }
   }
-  takeLink(link);
+  const prop = nearestUsableProp();
+  if (prop) useProp(prop);
+}
+
+/** 取用一次房间补给：灭火器/消火栓补满余量，湿毛巾立刻降低烟气暴露。 */
+function useProp(prop: RoomProp): void {
+  if (usedProps.has(prop.id)) return;
+  if (prop.kind === 'extinguisher') {
+    if (loadout.extinguisher.charge >= 0.999) {
+      audio.cue('lock');
+      addLog('灭火器还是满的，先留着。');
+      return;
+    }
+    loadout.extinguisher.charge = 1;
+    loadout.extinguisher.condition = 'ok';
+    addLog('更换灭火器：干粉满瓶。', 'ok');
+  } else if (prop.kind === 'hydrant') {
+    if (loadout.hose.charge >= 0.999) {
+      audio.cue('lock');
+      addLog('水带还是满的，先留着。');
+      return;
+    }
+    loadout.hose.charge = 1;
+    loadout.hose.condition = 'ok';
+    addLog('接好消火栓：水带满压。', 'ok');
+  } else {
+    actor.exposure.smoke = clamp01(actor.exposure.smoke - 0.12);
+    addLog('湿毛巾捂住口鼻，烟感减轻。', 'ok');
+  }
+  usedProps.add(prop.id);
+  audio.cue('use');
+  refreshTools();
+  updateHud();
+  updateInteract();
 }
 
 /** 通过一条通道进入相邻房间；与整条路线快进共用同一套暴露与时间推进。 */
@@ -1639,6 +1695,9 @@ function renderWorld(dt: number): void {
     )
       .filter((marker) => marker.roomId === currentRoom)
       .map((marker) => ({ x: marker.x, z: marker.z, state: marker.state }));
+    stage3d.setProps(
+      currentProps().map((prop) => ({ ...prop, used: usedProps.has(prop.id) }))
+    );
     stage3d.sync({
       room: roomOf(currentRoom),
       actor,

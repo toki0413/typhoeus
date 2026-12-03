@@ -47,6 +47,17 @@ export interface ThirdPersonSyncInput {
 
 export type ExitKind = 'door' | 'stair' | 'window' | 'ladder' | 'breach';
 
+/** 房间里可走到的补给点；used 后变暗且不再响应交互。 */
+export type StagePropKind = 'extinguisher' | 'towel' | 'hydrant';
+
+export interface StageProp {
+  id: string;
+  kind: StagePropKind;
+  x: number;
+  z: number;
+  used: boolean;
+}
+
 /** 当前房间通往下一房间的出口；由路线第一步决定。 */
 export interface ExitInfo {
   linkId: string;
@@ -78,6 +89,8 @@ export interface ThirdPersonDebug {
   eye: number;
   /** 当前烟层底面高度；越高说明净空越大。 */
   smokeBottom: number;
+  /** 当前房间可见的补给点数量，用于验证世界内道具已摆放。 */
+  props: number;
 }
 
 export interface ThirdPersonStage {
@@ -95,6 +108,8 @@ export interface ThirdPersonStage {
   openExit(): void;
   /** 移动后约束角色：墙体、门洞、家具与楼梯碰撞。 */
   constrain(actor: { x: number; z: number }): void;
+  /** 设置当前房间的补给点；同 id 重复设置不会重建几何。 */
+  setProps(props: StageProp[]): void;
   debug(): ThirdPersonDebug;
 }
 
@@ -372,6 +387,87 @@ export function createThirdPersonStage(
   landing.position.set(-2.45, 0.88, 2.6);
   landing.castShadow = true;
   stairGroup.add(landing);
+
+  // —— 补给点：灭火器、湿毛巾、消火栓；每种只保留一个实例，按房间显隐 ——
+  interface PropVisual {
+    group: THREE.Group;
+    parts: THREE.Mesh[];
+    colors: number[];
+  }
+  const propVisuals = {} as Record<StagePropKind, PropVisual>;
+  let visibleProps = 0;
+  const buildProp = (kind: StagePropKind): PropVisual => {
+    const group = new THREE.Group();
+    const parts: THREE.Mesh[] = [];
+    const colors: number[] = [];
+    const add = (mesh: THREE.Mesh, color: number): void => {
+      mesh.material = new THREE.MeshStandardMaterial({
+        color,
+        roughness: kind === 'towel' ? 0.85 : 0.55,
+        metalness: kind === 'towel' ? 0.02 : 0.35,
+      });
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      group.add(mesh);
+      parts.push(mesh);
+      colors.push(color);
+    };
+    if (kind === 'extinguisher') {
+      const body = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.12, 0.5, 12));
+      body.position.y = 0.27;
+      add(body, 0xb3241f);
+      const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.12, 8));
+      neck.position.y = 0.58;
+      add(neck, 0x2a2f34);
+      const handle = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.04, 0.05));
+      handle.position.set(0.02, 0.64, 0);
+      add(handle, 0x1b1f24);
+    } else if (kind === 'towel') {
+      const table = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.4, 0.34));
+      table.position.y = 0.2;
+      add(table, 0x5a4630);
+      const cloth = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.05, 0.28));
+      cloth.position.y = 0.43;
+      add(cloth, 0xd7dee4);
+    } else {
+      const body = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, 0.62, 12));
+      body.position.y = 0.31;
+      add(body, 0xb3241f);
+      const cap = new THREE.Mesh(new THREE.SphereGeometry(0.14, 12, 8));
+      cap.position.y = 0.66;
+      add(cap, 0x8d1d19);
+      const arm = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.1, 0.36));
+      arm.position.y = 0.46;
+      add(arm, 0xb3241f);
+    }
+    group.visible = false;
+    scene.add(group);
+    return { group, parts, colors };
+  };
+  propVisuals.extinguisher = buildProp('extinguisher');
+  propVisuals.towel = buildProp('towel');
+  propVisuals.hydrant = buildProp('hydrant');
+
+  function setProps(props: StageProp[]): void {
+    const byKind = new Map<StagePropKind, StageProp>();
+    for (const prop of props) byKind.set(prop.kind, prop);
+    visibleProps = 0;
+    for (const kind of ['extinguisher', 'towel', 'hydrant'] as StagePropKind[]) {
+      const visual = propVisuals[kind];
+      const prop = byKind.get(kind);
+      if (!prop) {
+        visual.group.visible = false;
+        continue;
+      }
+      visual.group.visible = true;
+      visual.group.position.set(prop.x, 0, prop.z);
+      for (let i = 0; i < visual.parts.length; i++) {
+        const material = visual.parts[i].material as THREE.MeshStandardMaterial;
+        material.color.setHex(prop.used ? 0x4a4f55 : visual.colors[i]);
+      }
+      visibleProps += 1;
+    }
+  }
 
   // —— 烟层：贴天花板向下压，低姿能把视线留在烟层下方 ——
   const smokeBandMaterial = new THREE.MeshBasicMaterial({
@@ -909,6 +1005,7 @@ export function createThirdPersonStage(
       stance,
       eye,
       smokeBottom,
+      props: visibleProps,
     };
   }
 
@@ -922,6 +1019,7 @@ export function createThirdPersonStage(
     exitState,
     openExit,
     constrain,
+    setProps,
     debug,
   };
 }

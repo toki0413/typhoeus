@@ -221,6 +221,12 @@ try {
       camDistance > 1.2 && camDistance < 9 && layout.stageDebug.camera.y > 0.8,
       `${camDistance.toFixed(2)} m`
     );
+    check(
+      profile.name,
+      '房间内摆放了可交互补给',
+      (layout.stageDebug?.props ?? 0) > 0,
+      `${layout.stageDebug?.props ?? 0} 个`
+    );
     const initialScreen = layout.stageDebug?.screen ?? null;
     const initiallyCentered = initialScreen
       ? Math.abs(initialScreen.x - initialScreen.width / 2) <=
