@@ -2,36 +2,114 @@ import * as THREE from 'three';
 import type { DoorPort, Side } from '../sim/spatial/floorLayout';
 
 /**
- * 连续楼梯井：三层（F0/F1/F2）叠在同一空间里，楼梯方向逐层交替。
- * 楼层之间没有黑场——玩家沿踏步真实上下移动，房间状态在中途交接。
+ * 连续楼梯井：三层（F0/F1/F2）共用同一个 U 型楼梯空间。
+ *
+ * 每个楼层都是两条并排梯段：东侧梯段从南平台升到北侧半平台，
+ * 西侧梯段再从北半平台升到下一层的南平台。上下行各占一条梯段，
+ * 不再把两段楼梯叠在同一位置，方向没有歧义。
  */
 
 export const SHAFT_LEVEL_H = 3;
 export const SHAFT_LEVELS = 3;
-export const SHAFT_ANCHOR_X = -2.3;
+/** 南侧休息平台中心：每层都在同一端进出。 */
+export const SHAFT_ANCHOR_X = -1.8;
+export const SHAFT_ANCHOR_Z = -2.4;
+/** 两条并排梯段的中心 x。 */
+export const EAST_LANE_X = -1.2;
+export const WEST_LANE_X = -2.4;
 
-/** 每层的楼梯口：偶数层在南端，奇数层在北端。 */
-export function stairAnchorZ(level: number): number {
-  return level % 2 === 0 ? -2.55 : 2.55;
+/** 每层的楼梯口都在南平台，保留旧签名供调用方使用。 */
+export function stairAnchorZ(_level: number): number {
+  return SHAFT_ANCHOR_Z;
 }
 
 export interface ClimbPose {
   x: number;
   z: number;
   y: number;
+  /** 当前梯段方向，供镜头顺着楼梯转。 */
+  dirX: number;
+  dirZ: number;
 }
 
-/** 从 fromLevel 沿楼梯走到 toLevel 的插值位置；t 为 0..1。 */
-export function climbPose(fromLevel: number, toLevel: number, t: number): ClimbPose {
+interface PathPoint {
+  x: number;
+  z: number;
+  y: number;
+}
+
+const FLIGHT_MIN_Z = -1.9;
+const FLIGHT_MAX_Z = 1.9;
+const LANDING_Z = 2.4;
+
+/** U 型攀爬折线：南平台 → 东/西梯段 → 北半平台 → 另一条梯段 → 对面南平台。 */
+function climbPath(
+  fromLevel: number,
+  toLevel: number,
+  startX: number,
+  startZ: number
+): PathPoint[] {
+  const fromY = fromLevel * SHAFT_LEVEL_H;
+  const up = toLevel > fromLevel;
+  const firstX = up ? EAST_LANE_X : WEST_LANE_X;
+  const secondX = up ? WEST_LANE_X : EAST_LANE_X;
+  const midY = fromY + (up ? 1.5 : -1.5);
+  const endY = fromY + (up ? SHAFT_LEVEL_H : -SHAFT_LEVEL_H);
+  return [
+    { x: startX, z: startZ, y: fromY },
+    { x: firstX, z: SHAFT_ANCHOR_Z, y: fromY },
+    { x: firstX, z: FLIGHT_MAX_Z, y: midY },
+    { x: secondX, z: LANDING_Z, y: midY },
+    { x: secondX, z: FLIGHT_MIN_Z, y: endY },
+    { x: secondX, z: SHAFT_ANCHOR_Z, y: endY },
+    { x: SHAFT_ANCHOR_X, z: SHAFT_ANCHOR_Z, y: endY },
+  ];
+}
+
+/** 从 fromLevel 沿 U 型楼梯走到 toLevel 的插值位置；t 为 0..1。 */
+export function climbPose(
+  fromLevel: number,
+  toLevel: number,
+  t: number,
+  startX = SHAFT_ANCHOR_X,
+  startZ = SHAFT_ANCHOR_Z
+): ClimbPose {
   const p = Math.min(1, Math.max(0, t));
   const eased = p * p * (3 - 2 * p);
-  const startZ = stairAnchorZ(fromLevel);
-  const endZ = -startZ;
-  return {
-    x: SHAFT_ANCHOR_X,
-    z: startZ + (endZ - startZ) * eased,
-    y: fromLevel * SHAFT_LEVEL_H + (toLevel - fromLevel) * SHAFT_LEVEL_H * eased,
-  };
+  const points = climbPath(fromLevel, toLevel, startX, startZ);
+  const lengths: number[] = [];
+  let total = 0;
+  for (let i = 1; i < points.length; i++) {
+    const length = Math.hypot(
+      points[i].x - points[i - 1].x,
+      points[i].z - points[i - 1].z,
+      points[i].y - points[i - 1].y
+    );
+    lengths.push(length);
+    total += length;
+  }
+  let remaining = eased * total;
+  for (let i = 0; i < lengths.length; i++) {
+    const a = points[i];
+    const b = points[i + 1];
+    const length = lengths[i];
+    if (remaining <= length || i === lengths.length - 1) {
+      const ratio = length > 1e-6 ? Math.min(1, remaining / length) : 1;
+      const dx = b.x - a.x;
+      const dz = b.z - a.z;
+      const horizontal = Math.hypot(dx, dz) || 1;
+      return {
+        x: a.x + dx * ratio,
+        y: a.y + (b.y - a.y) * ratio,
+        z: a.z + dz * ratio,
+        dirX: dx / horizontal,
+        dirZ: dz / horizontal,
+      };
+    }
+    remaining -= length;
+  }
+  const last = points[points.length - 1];
+  return { x: last.x, z: last.z, y: last.y, dirX: 0, dirZ: -1 };
 }
 
 export interface StairShaft {
@@ -45,10 +123,10 @@ export interface StairShaft {
 }
 
 const HALF = 3.1;
-const STRIP_MIN_X = -2.9;
-const STRIP_MAX_X = -1.7;
-const STAIR_WIDTH = STRIP_MAX_X - STRIP_MIN_X;
-const STAIR_CENTER_X = (STRIP_MIN_X + STRIP_MAX_X) / 2;
+const LANE_WIDTH = 1.0;
+const LANE_MIN_X = -2.9;
+const LANE_MAX_X = -0.7;
+const EAST_FLOOR_MIN = -0.7;
 const WALL_LENGTH = HALF * 2 + 0.2;
 
 interface SideSpec {
@@ -245,81 +323,72 @@ export function createStairShaft(
     wallGroups.east.add(strip);
   }
 
-  // 楼层板：西侧留出楼梯井，东侧整块，南北各留一个休息平台。
+  // —— 楼层板与 U 型梯段：东梯段上行、西梯段继续上行，北侧半平台折返 ——
+  const STEP_COUNT = 8;
+  const HALF_RISE = SHAFT_LEVEL_H / 2;
+  const rise = HALF_RISE / STEP_COUNT;
+  const run = (FLIGHT_MAX_Z - FLIGHT_MIN_Z) / STEP_COUNT;
+  const landingWidth = LANE_MAX_X - LANE_MIN_X;
+  const landingCenterX = (LANE_MIN_X + LANE_MAX_X) / 2;
+
   for (let level = 0; level < SHAFT_LEVELS; level++) {
     const floorY = level * SHAFT_LEVEL_H;
-    const eastWidth = HALF - STRIP_MAX_X;
-    box(
-      eastWidth,
-      0.18,
-      HALF * 2,
-      STRIP_MAX_X + eastWidth / 2,
-      floorY - 0.09,
-      0,
-      concrete
-    );
-    // 楼梯井最西侧的窄边，避免整层悬空。
-    box(0.2, 0.18, HALF * 2, -3.0, floorY - 0.09, 0, concrete);
-    // 南北休息平台。
-    for (const sign of [-1, 1] as const) {
-      box(STAIR_WIDTH + 0.2, 0.18, 0.7, STAIR_CENTER_X, floorY - 0.09, sign * 2.75, concrete);
+    // 东侧房间地面。
+    const eastWidth = HALF - EAST_FLOOR_MIN;
+    box(eastWidth, 0.18, HALF * 2, EAST_FLOOR_MIN + eastWidth / 2, floorY - 0.09, 0, concrete);
+    // 南平台：每层进出与下行的起点。
+    box(landingWidth, 0.18, 1.0, landingCenterX, floorY - 0.09, SHAFT_ANCHOR_Z, concrete);
+    // 楼层边缘暖色灯带。
+    box(0.06, 0.03, HALF * 2 - 0.6, EAST_FLOOR_MIN, floorY + 0.02, 0, edgeLight);
+
+    if (level >= SHAFT_LEVELS - 1) continue;
+    // 北侧半平台：东梯段到顶后转向西梯段。
+    box(landingWidth, 0.18, 1.0, landingCenterX, floorY + HALF_RISE - 0.09, LANDING_Z, concrete);
+    // 东梯段：南 → 北，半层。
+    for (let i = 0; i < STEP_COUNT; i++) {
+      const top = floorY + (i + 1) * rise;
+      const z = FLIGHT_MIN_Z + (i + 0.5) * run;
+      box(LANE_WIDTH, rise + 0.02, run + 0.02, EAST_LANE_X, top - rise / 2, z, stepMaterial);
+      if (i % 2 === 0) {
+        box(LANE_WIDTH - 0.1, 0.015, 0.04, EAST_LANE_X, top + 0.005, z, edgeLight);
+      }
     }
-    // 楼层边缘的暖色灯带，帮助判断高度。
-    box(0.06, 0.03, HALF * 2 - 0.6, STRIP_MAX_X, floorY + 0.02, 0, edgeLight);
+    // 西梯段：北 → 南，再升半层，落到上一层南平台。
+    for (let i = 0; i < STEP_COUNT; i++) {
+      const top = floorY + HALF_RISE + (i + 1) * rise;
+      const z = FLIGHT_MAX_Z - (i + 0.5) * run;
+      box(LANE_WIDTH, rise + 0.02, run + 0.02, WEST_LANE_X, top - rise / 2, z, stepMaterial);
+      if (i % 2 === 0) {
+        box(LANE_WIDTH - 0.1, 0.015, 0.04, WEST_LANE_X, top + 0.005, z, edgeLight);
+      }
+    }
+    // 两条梯段各自的斜扶手与立柱，中间自然形成分隔。
+    const railSpan = FLIGHT_MAX_Z - FLIGHT_MIN_Z;
+    const railLength = Math.hypot(railSpan, HALF_RISE);
+    const railAngle = Math.atan2(HALF_RISE, railSpan);
+    for (const [laneX, dir, baseY] of [
+      [EAST_LANE_X, 1, floorY],
+      [WEST_LANE_X, -1, floorY + HALF_RISE],
+    ] as const) {
+      for (const offset of [-LANE_WIDTH / 2, LANE_WIDTH / 2]) {
+        const railX = laneX + offset;
+        const rail = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.05, railLength), metal);
+        rail.position.set(railX, baseY + HALF_RISE / 2 + 0.95, 0);
+        rail.rotation.x = -railAngle * dir;
+        group.add(rail);
+        for (let i = 0; i <= 3; i++) {
+          const z = FLIGHT_MIN_Z + i * (railSpan / 3);
+          const fraction =
+            dir === 1 ? (z - FLIGHT_MIN_Z) / railSpan : (FLIGHT_MAX_Z - z) / railSpan;
+          const post = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.95, 0.04), metal);
+          post.position.set(railX, baseY + fraction * HALF_RISE + 0.47, z);
+          group.add(post);
+        }
+      }
+    }
   }
   // 顶层封板。
   box(HALF * 2, 0.2, HALF * 2, 0, SHAFT_LEVELS * SHAFT_LEVEL_H, 0, concrete);
-
-  // 两段楼梯：0→1 由南向北，1→2 由北向南。
-  const STEP_COUNT = 16;
-  const rise = SHAFT_LEVEL_H / STEP_COUNT;
-  const run = 5.0 / STEP_COUNT;
-  for (let flight = 0; flight < SHAFT_LEVELS - 1; flight++) {
-    const dir = flight % 2 === 0 ? 1 : -1;
-    const baseZ = dir === 1 ? -2.5 : 2.5;
-    const baseY = flight * SHAFT_LEVEL_H;
-    for (let i = 0; i < STEP_COUNT; i++) {
-      const top = baseY + (i + 1) * rise;
-      box(
-        STAIR_WIDTH,
-        rise + 0.02,
-        run + 0.02,
-        STAIR_CENTER_X,
-        top - rise / 2,
-        baseZ + dir * (i + 0.5) * run,
-        stepMaterial
-      );
-      if (i % 3 === 0) {
-        // 踏步防滑条。
-        box(
-          STAIR_WIDTH - 0.1,
-          0.015,
-          0.04,
-          STAIR_CENTER_X,
-          top + 0.005,
-          baseZ + dir * (i + 0.5) * run,
-          edgeLight
-        );
-      }
-    }
-    // 两侧斜扶手：一条直杆按坡度旋转。
-    const length = Math.hypot(5.0, SHAFT_LEVEL_H);
-    const angle = Math.atan2(SHAFT_LEVEL_H, 5.0) * dir;
-    for (const railX of [STRIP_MIN_X - 0.06, STRIP_MAX_X + 0.06]) {
-      const rail = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.05, length), metal);
-      rail.position.set(railX, baseY + SHAFT_LEVEL_H / 2 + 0.95, 0);
-      rail.rotation.x = -angle;
-      group.add(rail);
-      for (let i = 0; i <= 4; i++) {
-        const z = -2.5 + i * 1.25;
-        const fraction = dir === 1 ? (z + 2.5) / 5 : (2.5 - z) / 5;
-        const postY = baseY + Math.max(0, Math.min(1, fraction)) * SHAFT_LEVEL_H;
-        const post = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.95, 0.04), metal);
-        post.position.set(railX, postY + 0.47, z);
-        group.add(post);
-      }
-    }
-  }
 
   // 四角立柱，给楼梯井一个轮廓。
   for (const sx of [-1, 1] as const) {

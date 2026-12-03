@@ -8,12 +8,7 @@ import { constrainToRoom } from './roomCollision';
 import { createFloorWorld, type FloorWorld } from './floorWorld';
 import { roomAt } from '../sim/spatial/floorLayout';
 import { smokeBand } from './smokeField';
-import {
-  createStairShaft,
-  SHAFT_ANCHOR_X,
-  SHAFT_LEVEL_H,
-  stairAnchorZ,
-} from './stairShaft';
+import { createStairShaft, SHAFT_LEVEL_H } from './stairShaft';
 
 /**
  * 建筑页的第三人称 3D 视图：整层房间一次性建成实景，当前房间叠加火、烟、
@@ -573,7 +568,11 @@ export function createThirdPersonStage(
     if (plan && (!currentRoomId || !plan.byId[currentRoomId])) {
       currentRoomId = plan.rooms[0]?.id ?? null;
     }
-    if (changed) rebuildWorld();
+    if (changed) {
+      rebuildWorld();
+      // 换层后镜头直接对齐新楼层，避免用上一层的机位穿墙过渡。
+      camReady = false;
+    }
     applyRoomTransform();
   }
 
@@ -984,19 +983,23 @@ export function createThirdPersonStage(
     }
     const dir = offset.lengthSq() > 0.0001 ? offset.clone().normalize() : new THREE.Vector3();
     if (allowed < 1.8) {
-      // 贴墙时后退空间不足：抬高到墙顶上方俯视，避免镜头塞进角色身体。
-      const back = Math.max(0.9, allowed);
+      // 贴墙时后退空间不足：抬高并稍微朝房间中心偏移，保证镜头仍在室内。
+      const inward = new THREE.Vector3(roomCenter.x - px, 0, roomCenter.z - pz);
+      if (inward.lengthSq() < 0.01) inward.set(-dir.x, 0, -dir.z);
+      inward.normalize();
       desired.set(
-        look.x + dir.x * back,
-        Math.max(look.y + 1.9, baseY + WALL_H + 0.5),
-        look.z + dir.z * back
+        look.x + inward.x * 0.7,
+        Math.max(look.y + 2.0, baseY + WALL_H + 0.5),
+        look.z + inward.z * 0.7
       );
     } else {
       desired = look.clone().addScaledVector(dir, allowed);
       const horizontal = Math.hypot(desired.x - px, desired.z - pz);
       if (horizontal < 1.1) desired.y += (1.1 - horizontal) * 1.2;
     }
-    desired.y = clamp(desired.y, baseY + 0.75, baseY + WALL_H + 2.6);
+    // 楼梯井上方 3m 就是下一层楼板，镜头不能抬到楼板上面去。
+    const ceiling = inStairRoom() ? baseY + SHAFT_LEVEL_H - 0.3 : baseY + WALL_H + 2.6;
+    desired.y = clamp(desired.y, baseY + 0.75, ceiling);
 
     // 只平滑相机位置；视线每帧直接锁定角色当前位置。
     // 若连视线一起平滑，角色移动时会滞后于镜头，画面上就会偏离中心。

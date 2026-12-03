@@ -438,6 +438,9 @@ interface StairClimb {
   toRoom: string;
   fromLevel: number;
   toLevel: number;
+  /** 起步位置：先走到南平台，再沿 U 型梯段上行/下行。 */
+  fromX: number;
+  fromZ: number;
   t: number;
   duration: number;
   travelTime: number;
@@ -1460,14 +1463,14 @@ function beginStairClimb(link: RoomLink): void {
     toRoom: travel.roomId,
     fromLevel,
     toLevel,
+    fromX: actor.x,
+    fromZ: actor.z,
     t: 0,
-    duration: 1.55,
+    duration: 2.2,
     travelTime: travel.time,
     before: sampleRoom(roomOf(targetRoom())),
     at: roomOf(targetRoom()).t,
   };
-  // 镜头顺着楼梯方向：0F 向北上行，1F 向南下行。
-  stage3d?.faceDirection(0, fromLevel % 2 === 0 ? 1 : -1);
   audio.cue('stair');
   addLog(toLevel > fromLevel ? '沿楼梯上行…' : '沿楼梯下行…', 'info');
   interactButton?.classList.remove('show');
@@ -2089,10 +2092,12 @@ function updateWorld(dt: number): void {
     lastMove = null;
     climb.t += dt;
     const progress = Math.min(1, climb.t / climb.duration);
-    const pose = climbPose(climb.fromLevel, climb.toLevel, progress);
+    const pose = climbPose(climb.fromLevel, climb.toLevel, progress, climb.fromX, climb.fromZ);
     actor.x = pose.x;
     actor.z = pose.z;
     climbFeetY = pose.y;
+    // 镜头与角色顺着当前梯段转向：东梯段向北，西梯段向南。
+    stage3d?.faceDirection(pose.dirX, pose.dirZ);
     if (progress >= 1) finishClimb();
   } else {
     ensureFloorPlan();
