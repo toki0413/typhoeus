@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { CELL_SIZE, clamp01, type RoomState } from '../sim/spatial/fields';
 import { ROOM_SIZE_M } from '../sim/spatial/coords';
 import { STANCE_EYE, type Stance } from '../sim/spatial/actor';
+import type { DoorPort, FloorPlan, RoomPlan, Side } from '../sim/spatial/floorLayout';
 import { loadCrewModel, type CrewModel } from './glbCrew';
 import { constrainToRoom } from './roomCollision';
 import { smokeBand } from './smokeField';
@@ -103,6 +104,9 @@ export interface ThirdPersonDebug {
   shaft: number | null;
   /** 角色脚底世界高度（米）。 */
   feetY: number;
+  /** 当前房间与它的全局中心。 */
+  room: string | null;
+  center: { x: number; z: number };
 }
 
 export interface ThirdPersonStage {
@@ -124,6 +128,12 @@ export interface ThirdPersonStage {
   setProps(props: StageProp[]): void;
   /** 进入/退出连续楼梯井；level 为当前楼层，null 表示普通房间。 */
   setShaft(level: number | null): void;
+  /** 设置同层平面；null 时回到旧单房间行为。 */
+  setFloor(plan: FloorPlan | null): void;
+  /** 切换当前房间；细节组与外壳一起更新。 */
+  setRoom(roomId: string): void;
+  /** 已打开的门 link id 列表。 */
+  setDoors(openIds: string[]): void;
   debug(): ThirdPersonDebug;
 }
 
@@ -234,8 +244,10 @@ export function createThirdPersonStage(
   scene.add(rimLight);
 
   /** 普通房间的全部几何；进入楼梯井时整体隐藏。 */
+  const floorRoot = new THREE.Group();
+  scene.add(floorRoot);
   const roomGroup = new THREE.Group();
-  scene.add(roomGroup);
+  floorRoot.add(roomGroup);
 
   // —— 地面：按格着色的地砖 + 深色底板 ——
   const cols = 8;
@@ -293,13 +305,15 @@ export function createThirdPersonStage(
     group: THREE.Group;
     axis: 'x' | 'z';
     sign: -1 | 1;
+    side: Side;
   }
   const wallSides: WallSide[] = [];
-  const makeSide = (axis: 'x' | 'z', sign: -1 | 1): THREE.Group => {
+  const makeSide = (axis: 'x' | 'z', sign: -1 | 1, side: Side): WallSide => {
     const group = new THREE.Group();
     roomGroup.add(group);
-    wallSides.push({ group, axis, sign });
-    return group;
+    const entry: WallSide = { group, axis, sign, side };
+    wallSides.push(entry);
+    return entry;
   };
 
   const addBox = (
@@ -320,51 +334,228 @@ export function createThirdPersonStage(
     return mesh;
   };
 
-  // 南北两面整墙
-  const south = makeSide('z', -1);
-  addBox(south, ROOM + 0.24, WALL_H, 0.12, 0, WALL_H / 2, -ROOM / 2);
-  const north = makeSide('z', 1);
-  addBox(north, ROOM + 0.24, WALL_H, 0.12, 0, WALL_H / 2, ROOM / 2);
+  const south = makeSide('z', -1, 'south');
+  const north = makeSide('z', 1, 'north');
+  const west = makeSide('x', -1, 'west');
+  const east = makeSide('x', 1, 'east');
+  west.group.position.x = -ROOM / 2;
+  east.group.position.x = ROOM / 2;
+  south.group.position.z = -ROOM / 2;
+  north.group.position.z = ROOM / 2;
 
-  // 东西两面留出门/窗洞口
-  const west = makeSide('x', -1);
-  const east = makeSide('x', 1);
-  const segment = (ROOM - GAP) / 2;
-  for (const side of [west, east]) {
-    addBox(side, 0.12, WALL_H, segment, 0, WALL_H / 2, -(GAP / 2 + segment / 2));
-    addBox(side, 0.12, WALL_H, segment, 0, WALL_H / 2, GAP / 2 + segment / 2);
-    addBox(side, 0.12, WALL_H - 2.05, GAP, 0, 2.05 + (WALL_H - 2.05) / 2, 0);
+  const doorRoot = new THREE.Group();
+  roomGroup.add(doorRoot);
+  /** 同层其他房间的精简外壳：只提供空间轮廓。 */
+  const shellRoot = new THREE.Group();
+  floorRoot.add(shellRoot);
+
+  interface DoorVisual {
+    linkId: string;
+    kind: DoorPort['kind'];
+    mesh: THREE.Mesh;
+    axis: 'x' | 'z';
+    base: THREE.Vector3;
+    width: number;
+    open: number;
+    target: number;
   }
-  // 两段侧墙的盒子都在局部 x=0，整组平移到 ±ROOM/2。
-  west.position.x = -ROOM / 2;
-  east.position.x = ROOM / 2;
+  const doorVisuals: DoorVisual[] = [];
+  const shellMaterial = new THREE.MeshBasicMaterial({ color: 0x141a20 });
 
-  // 门：铰链在洞口一侧，开门时向房内摆开。
-  const doorPivot = new THREE.Group();
-  doorPivot.position.set(0, 0, GAP / 2 - 0.03);
-  const doorPanel = new THREE.Mesh(
-    new THREE.BoxGeometry(0.06, 2.02, GAP * 0.94),
-    doorMat
-  );
-  doorPanel.position.set(0, 1.01, -GAP * 0.47);
-  doorPanel.castShadow = true;
-  doorPanel.receiveShadow = true;
-  doorPivot.add(doorPanel);
-  west.add(doorPivot);
+  function clearGroup(group: THREE.Group): void {
+    while (group.children.length > 0) {
+      const child = group.children.pop();
+      if (!child) continue;
+      group.remove(child);
+      child.traverse((object) => {
+        if (object instanceof THREE.Mesh) object.geometry.dispose();
+      });
+    }
+  }
 
-  const windowPane = new THREE.Mesh(
-    new THREE.BoxGeometry(0.05, 1.3, GAP * 0.94),
-    windowMat
-  );
-  windowPane.position.set(0, 1.42, 0);
-  east.add(windowPane);
+  /** 按端口在四面墙上切门洞/窗洞，并放门板与玻璃。 */
+  function buildWallSide(target: WallSide, ports: DoorPort[]): void {
+    const length = ROOM + 0.24;
+    const sorted = [...ports].sort((a, b) => a.offset - b.offset);
+    let cursor = -length / 2;
+
+    const addSegment = (from: number, to: number, y0: number, y1: number): void => {
+      const len = to - from;
+      if (len <= 0.001) return;
+      const center = (from + to) / 2;
+      const height = y1 - y0;
+      const y = (y0 + y1) / 2;
+      if (target.axis === 'x') {
+        addBox(target.group, 0.12, height, len, 0, y, center);
+      } else {
+        addBox(target.group, len, height, 0.12, center, y, 0);
+      }
+    };
+
+    for (const port of sorted) {
+      const start = port.offset - port.width / 2;
+      const end = port.offset + port.width / 2;
+      if (start > cursor) addSegment(cursor, start, 0, WALL_H);
+      addSegment(start, end, 2.05, WALL_H);
+      if (port.kind === 'window') addSegment(start, end, 0, 0.82);
+      cursor = end;
+
+      const isWindow = port.kind === 'window';
+      const geometry = isWindow
+        ? new THREE.BoxGeometry(
+            target.axis === 'x' ? 0.05 : port.width * 0.94,
+            1.2,
+            target.axis === 'x' ? port.width * 0.94 : 0.05
+          )
+        : new THREE.BoxGeometry(
+            target.axis === 'x' ? 0.06 : port.width * 0.94,
+            2.0,
+            target.axis === 'x' ? port.width * 0.94 : 0.06
+          );
+      const mesh = new THREE.Mesh(geometry, isWindow ? windowMat : doorMat);
+      const boundary = target.sign * (ROOM / 2);
+      mesh.position.set(
+        target.axis === 'x' ? boundary : port.offset,
+        isWindow ? 1.42 : 1.01,
+        target.axis === 'x' ? port.offset : boundary
+      );
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      doorRoot.add(mesh);
+      doorVisuals.push({
+        linkId: port.linkId,
+        kind: port.kind,
+        mesh,
+        axis: target.axis,
+        base: mesh.position.clone(),
+        width: port.width * 0.94,
+        open: 0,
+        target: 0,
+      });
+    }
+    if (cursor < length / 2) addSegment(cursor, length / 2, 0, WALL_H);
+  }
+
+  function rebuildWalls(roomPlan: RoomPlan | null): void {
+    for (const side of wallSides) clearGroup(side.group);
+    clearGroup(doorRoot);
+    doorVisuals.length = 0;
+    if (!roomPlan) {
+      // 旧存档/回退：保持原来的“西侧门、东侧窗”。
+      buildWallSide(west, [
+        { linkId: 'legacy-west', kind: 'door', side: 'west', offset: 0, width: GAP, to: '' },
+      ]);
+      buildWallSide(east, [
+        { linkId: 'legacy-east', kind: 'window', side: 'east', offset: 0, width: GAP, to: '' },
+      ]);
+      buildWallSide(south, []);
+      buildWallSide(north, []);
+      return;
+    }
+    for (const side of wallSides) {
+      buildWallSide(
+        side,
+        roomPlan.ports.filter((port) => port.side === side.side)
+      );
+    }
+  }
+
+  /** 同层其他房间的暗色外壳；朝向当前房间的一侧不建墙，避免与细节墙重叠。 */
+  function rebuildShells(): void {
+    clearGroup(shellRoot);
+    if (!floorPlan || !currentRoomId) return;
+    const current = floorPlan.byId[currentRoomId];
+    if (!current) return;
+    for (const room of floorPlan.rooms) {
+      if (room.id === currentRoomId) continue;
+      const group = new THREE.Group();
+      group.position.set(room.center.x, 0, room.center.z);
+      const slab = new THREE.Mesh(
+        new THREE.BoxGeometry(ROOM + 0.2, 0.12, ROOM + 0.2),
+        shellMaterial
+      );
+      slab.position.y = -0.06;
+      group.add(slab);
+      const dx = current.center.x - room.center.x;
+      const dz = current.center.z - room.center.z;
+      for (const side of wallSides) {
+        const facingCurrent =
+          (side.side === 'east' && dx > 0) ||
+          (side.side === 'west' && dx < 0) ||
+          (side.side === 'north' && dz > 0) ||
+          (side.side === 'south' && dz < 0);
+        if (facingCurrent) continue;
+        if (side.axis === 'x') {
+          const wall = new THREE.Mesh(
+            new THREE.BoxGeometry(0.12, WALL_H, ROOM + 0.24),
+            shellMaterial
+          );
+          wall.position.set(side.sign * (ROOM / 2), WALL_H / 2, 0);
+          group.add(wall);
+        } else {
+          const wall = new THREE.Mesh(
+            new THREE.BoxGeometry(ROOM + 0.24, WALL_H, 0.12),
+            shellMaterial
+          );
+          wall.position.set(0, WALL_H / 2, side.sign * (ROOM / 2));
+          group.add(wall);
+        }
+      }
+      shellRoot.add(group);
+    }
+  }
+
+  let floorPlan: FloorPlan | null = null;
+  let currentRoomId: string | null = null;
+  const roomCenter = { x: 0, z: 0 };
+
+  function applyRoomTransform(): void {
+    const room = floorPlan && currentRoomId ? floorPlan.byId[currentRoomId] ?? null : null;
+    if (room) {
+      roomCenter.x = room.center.x;
+      roomCenter.z = room.center.z;
+      roomGroup.position.set(room.center.x, 0, room.center.z);
+      sofa.visible = room.kind === 'room';
+      drum.visible = room.kind === 'room';
+      shaft.group.position.set(room.center.x, 0, room.center.z);
+    } else {
+      roomCenter.x = 0;
+      roomCenter.z = 0;
+      roomGroup.position.set(0, 0, 0);
+      sofa.visible = true;
+      drum.visible = true;
+    }
+    rebuildWalls(room);
+    rebuildShells();
+  }
+
+  function setFloor(plan: FloorPlan | null): void {
+    floorPlan = plan;
+    if (plan && (!currentRoomId || !plan.byId[currentRoomId])) {
+      currentRoomId = plan.rooms[0]?.id ?? null;
+    }
+    applyRoomTransform();
+  }
+
+  function setRoom(roomId: string): void {
+    if (roomId === currentRoomId) return;
+    currentRoomId = roomId;
+    applyRoomTransform();
+  }
+
+  function setDoors(openIds: string[]): void {
+    const open = new Set(openIds);
+    for (const visual of doorVisuals) {
+      visual.target = visual.kind === 'door' && open.has(visual.linkId) ? 1 : 0;
+    }
+  }
 
   // —— 家具：沙发（A 类）与油桶（B 类）只是现场陈设 ——
   const sofa = new THREE.Mesh(
     new THREE.BoxGeometry(1.5, 0.5, 1.4),
     new THREE.MeshStandardMaterial({ color: 0x4a3b34, roughness: 0.95 })
   );
-  sofa.position.set(1.65, 0.25, 0.4);
+  sofa.position.set(1.65, 0.25, 1.8);
   sofa.castShadow = true;
   sofa.receiveShadow = true;
   roomGroup.add(sofa);
@@ -783,7 +974,8 @@ export function createThirdPersonStage(
     // 楼梯井没有外墙，隐藏逻辑只对普通房间生效。
     if (shaftLevel === null) {
       for (const side of wallSides) {
-        const coord = side.axis === 'x' ? camPos.x : camPos.z;
+        const coord =
+          side.axis === 'x' ? camPos.x - roomCenter.x : camPos.z - roomCenter.z;
         side.group.visible =
           side.sign < 0 ? coord >= -ROOM / 2 + 0.02 : coord <= ROOM / 2 - 0.02;
       }
@@ -868,18 +1060,24 @@ export function createThirdPersonStage(
       light.intensity = clamp01(entry.cell.fire) * 3.2;
     }
 
-    const doorTarget =
-      doorOpen || room.openings.door.open || room.openings.door.broken ? -1.35 : 0;
-    doorPivot.rotation.y +=
-      (doorTarget - doorPivot.rotation.y) * (1 - Math.exp(-12 * dt));
-    windowPane.visible =
-      exitInfo?.kind !== 'window' &&
-      !room.openings.window.open &&
-      !room.openings.window.broken;
+    // 门板滑动开合：有楼层平面时按 openedLinks 驱动，旧路径沿用 doorOpen。
+    const legacyOpen = doorOpen || room.openings.door.open || room.openings.door.broken;
+    for (const visual of doorVisuals) {
+      if (visual.kind !== 'door') continue;
+      const target = floorPlan ? visual.target : legacyOpen ? 1 : 0;
+      visual.open += (target - visual.open) * (1 - Math.exp(-12 * dt));
+      const shift = visual.width * visual.open;
+      if (visual.axis === 'x') {
+        visual.mesh.position.set(visual.base.x, visual.base.y, visual.base.z + shift);
+      } else {
+        visual.mesh.position.set(visual.base.x + shift, visual.base.y, visual.base.z);
+      }
+    }
 
     // 玩家位置与朝向；跨房间传送时直接吸附镜头。
-    const px = actor.x;
-    const pz = actor.z;
+    // 玩家使用全局平面坐标：房间中心 + 房间内局部坐标。
+    const px = roomCenter.x + actor.x;
+    const pz = roomCenter.z + actor.z;
     const snap =
       !Number.isFinite(lastActorX) || Math.hypot(px - lastActorX, pz - lastActorZ) > 2;
     lastActorX = px;
@@ -923,7 +1121,7 @@ export function createThirdPersonStage(
         continue;
       }
       mesh.visible = true;
-      mesh.position.set(marker.x, groundY + 0.24, marker.z);
+      mesh.position.set(roomCenter.x + marker.x, groundY + 0.24, roomCenter.z + marker.z);
       mesh.rotation.z =
         marker.state === 'unconscious' || marker.state === 'dead' ? Math.PI / 2 : 0;
       (mesh.material as THREE.MeshStandardMaterial).color.setHex(MARKER_COLORS[marker.state]);
@@ -948,7 +1146,7 @@ export function createThirdPersonStage(
   function setShaft(level: number | null): void {
     if (level === shaftLevel) return;
     shaftLevel = level;
-    roomGroup.visible = level === null;
+    floorRoot.visible = level === null;
     shaft.group.visible = level !== null;
     if (level !== null) feetY = level * SHAFT_LEVEL_H;
   }
@@ -1065,6 +1263,8 @@ export function createThirdPersonStage(
       props: visibleProps,
       shaft: shaftLevel,
       feetY,
+      room: currentRoomId,
+      center: { x: roomCenter.x, z: roomCenter.z },
     };
   }
 
@@ -1080,6 +1280,9 @@ export function createThirdPersonStage(
     constrain,
     setProps,
     setShaft,
+    setFloor,
+    setRoom,
+    setDoors,
     debug,
   };
 }

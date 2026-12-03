@@ -29,8 +29,8 @@ export const GAP_PASS_HALF = 0.34;
 /** 允许跨过门槛的深度，用于触发房间切换。 */
 export const THRESHOLD_DEPTH = 0.9;
 
-/** 沙发与油桶的占地，与 thirdPersonView 的家具一致。 */
-const SOFA = { minX: 0.9, maxX: 2.4, minZ: -0.3, maxZ: 1.1 };
+/** 沙发与油桶的占地，与 thirdPersonView 的家具一致（沙发避开四边门洞）。 */
+const SOFA = { minX: 0.9, maxX: 2.4, minZ: 1.1, maxZ: 2.5 };
 const DRUM = { x: -1.45, z: 1.05, r: 0.26 };
 const STAIRS = { minX: -2.95, maxX: -1.9, minZ: 0.8, maxZ: 2.85 };
 

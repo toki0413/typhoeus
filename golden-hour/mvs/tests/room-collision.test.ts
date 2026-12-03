@@ -41,12 +41,12 @@ describe('房间碰撞约束', () => {
   });
 
   it('沙发会把角色推到最近的外侧', () => {
-    const result = constrainToRoom({ x: 1.6, z: 0.4 }, closed);
+    const result = constrainToRoom({ x: 1.6, z: 1.8 }, closed);
     const expanded = {
       minX: 0.9 - 0.26,
       maxX: 2.4 + 0.26,
-      minZ: -0.3 - 0.26,
-      maxZ: 1.1 + 0.26,
+      minZ: 1.1 - 0.26,
+      maxZ: 2.5 + 0.26,
     };
     const inside =
       result.x > expanded.minX &&

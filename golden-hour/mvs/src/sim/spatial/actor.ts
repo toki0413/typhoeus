@@ -105,6 +105,13 @@ export function stepActor(
   }
 }
 
+/** 当前姿态、负重与体力下的移动速度（米/秒）。 */
+export function actorSpeed(actor: ActorState, speedBase = 1.6): number {
+  const loadPenalty = 1 - Math.min(0.45, actor.load * 0.45);
+  const staminaPenalty = 0.6 + actor.stamina * 0.4;
+  return speedBase * STANCE[actor.stance].move * loadPenalty * staminaPenalty;
+}
+
 export function moveActor(
   actor: ActorState,
   dx: number,
@@ -118,9 +125,7 @@ export function moveActor(
   const len = Math.hypot(dx, dz);
   if (len <= 0) return;
 
-  const loadPenalty = 1 - Math.min(0.45, actor.load * 0.45);
-  const staminaPenalty = 0.6 + actor.stamina * 0.4;
-  const speed = speedBase * STANCE[actor.stance].move * loadPenalty * staminaPenalty;
+  const speed = actorSpeed(actor, speedBase);
   const next = clampToRoom(
     actor.x + (dx / len) * speed * dt,
     actor.z + (dz / len) * speed * dt,

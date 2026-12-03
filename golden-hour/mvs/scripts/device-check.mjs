@@ -167,6 +167,15 @@ try {
     }
 
     await page.waitForSelector('#routes button', { timeout: 15000 });
+    // 记录全黑转场次数：同层开门进入相邻房间不应触发黑场。
+    await page.evaluate(() => {
+      window.__fadeShows = 0;
+      const fade = document.getElementById('scene-fade');
+      if (!fade) return;
+      new MutationObserver(() => {
+        if (fade.classList.contains('show')) window.__fadeShows += 1;
+      }).observe(fade, { attributes: true, attributeFilter: ['class'] });
+    });
     const layout = await page.evaluate(() => {
       const canvas = document.getElementById('building-canvas');
       const gl = canvas ? canvas.getContext('webgl2') || canvas.getContext('webgl') : null;
@@ -361,6 +370,13 @@ try {
           .then(() => true)
           .catch(() => false);
         check(profile.name, '从门口进入门厅', entered);
+        const fadeShows = await page.evaluate(() => window.__fadeShows ?? 0);
+        check(
+          profile.name,
+          '同层进门不触发全黑转场',
+          fadeShows === 0,
+          `${fadeShows} 次`
+        );
       }
     }
 
