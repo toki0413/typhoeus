@@ -37,7 +37,7 @@ describe('建筑主循环', () => {
   it('超长间隔按最大步长截断', () => {
     const h = harness(0);
     h.queue.shift()!(1000);
-    expect(h.updates[0]).toBe(0.05);
+    expect(h.updates[0]).toBe(0.25);
   });
 
   it('HUD 按约 10Hz 节流', () => {

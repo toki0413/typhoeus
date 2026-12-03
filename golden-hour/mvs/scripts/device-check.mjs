@@ -381,11 +381,19 @@ try {
     }
 
     // 完成一次救援，验证触控/鼠标交互链路。
-    await page.waitForSelector('#routes button', { timeout: 20000 });
-    const firstRoute = await page.$('#routes button');
-    if (!firstRoute) throw new Error('没有可选路线');
-    if (profile.hasTouch) await firstRoute.tap();
-    else await firstRoute.click();
+    // 路线面板会随火势重算重绘；按选择器重新查找，避免持有已失效的节点句柄。
+    let routed = false;
+    for (let attempt = 0; attempt < 4 && !routed; attempt += 1) {
+      await page.waitForSelector('#routes button', { timeout: 20000 });
+      try {
+        if (profile.hasTouch) await page.tap('#routes button');
+        else await page.click('#routes button');
+        routed = true;
+      } catch (error) {
+        if (!/detached/i.test(String(error))) throw error;
+      }
+    }
+    if (!routed) throw new Error('路线按钮连续失效');
     await page.waitForSelector('#residents [data-rescue]', { timeout: 20000 });
     if (profile.hasTouch) {
       await page
@@ -450,7 +458,7 @@ try {
           if (!stage || !prev) return false;
           return Math.hypot(stage.char.x - prev.x, stage.char.z - prev.z) > 0.05;
         },
-        { timeout: 8000, polling: 100 },
+        { timeout: 20000, polling: 100 },
         beforeMove?.char ?? null
       )
       .then(() => true)

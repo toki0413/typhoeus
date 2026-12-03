@@ -71,14 +71,35 @@ try {
   await page.click('#routes button');
   await page.waitForSelector('#residents [data-rescue]', { timeout: 20000 });
 
-  const carry = await page.$('#residents button[data-rescue$=":carry"]');
-  check('进入区域后出现背出按钮', carry !== null);
-  if (!carry) throw new Error('找不到背出按钮');
-  await carry.click();
+  // 居民面板会随场状态重绘，按选择器点击，避免持有已失效的句柄。
+  const carryCount = await page.$$eval(
+    '#residents button[data-rescue$=":carry"]',
+    (nodes) => nodes.length
+  );
+  check('进入区域后出现背出按钮', carryCount > 0);
+  if (carryCount === 0) throw new Error('找不到背出按钮');
+  // 面板重绘可能发生在查询与点击之间，按选择器重试。
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    try {
+      await page.click('#residents button[data-rescue$=":carry"]');
+      break;
+    } catch (error) {
+      if (!/detach|clickable|not an Element/i.test(String(error)) || attempt === 4) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+  }
 
   await page.waitForSelector('#residents [data-confirm]', { timeout: 20000 });
   check('带离后出现确认送达按钮', true);
-  await page.click('#residents [data-confirm]');
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    try {
+      await page.click('#residents [data-confirm]');
+      break;
+    } catch (error) {
+      if (!/detach|clickable|not an Element/i.test(String(error)) || attempt === 4) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+  }
 
   await page.waitForFunction(
     () => (document.getElementById('hud-resident')?.textContent ?? '').includes('1/10'),
