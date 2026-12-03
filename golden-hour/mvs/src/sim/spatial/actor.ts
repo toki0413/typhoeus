@@ -48,6 +48,13 @@ export function stanceFactor(stance: Stance): number {
   return STANCE[stance].smoke;
 }
 
+/** 各姿态的视线高度（米）：越低越贴近地面，可用来判断头部是否没入烟层。 */
+export const STANCE_EYE: Record<Stance, number> = {
+  upright: 1.05,
+  low: 0.8,
+  crawl: 0.58,
+};
+
 export function exposureAt(
   actor: ActorState,
   room: RoomState

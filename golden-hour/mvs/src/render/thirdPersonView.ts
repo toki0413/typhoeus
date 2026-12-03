@@ -1,8 +1,10 @@
 import * as THREE from 'three';
 import { CELL_SIZE, clamp01, type RoomState } from '../sim/spatial/fields';
 import { ROOM_SIZE_M } from '../sim/spatial/coords';
+import { STANCE_EYE, type Stance } from '../sim/spatial/actor';
 import { loadCrewModel, type CrewModel } from './glbCrew';
 import { constrainToRoom } from './roomCollision';
+import { smokeBand } from './smokeField';
 
 /**
  * 建筑页的第三人称 3D 视图：只渲染当前房间，消防员在房间内行走，
@@ -28,7 +30,7 @@ export interface ThirdPersonMarker {
 export interface ThirdPersonActor {
   x: number;
   z: number;
-  stance?: 'upright' | 'low' | 'crawl';
+  stance?: Stance;
   downed?: boolean;
 }
 
@@ -71,6 +73,11 @@ export interface ThirdPersonDebug {
   yaw: number;
   pitch: number;
   distance: number;
+  /** 当前姿态与镜头视线高度（米），用于验证低姿是否真的降低视线。 */
+  stance: Stance;
+  eye: number;
+  /** 当前烟层底面高度；越高说明净空越大。 */
+  smokeBottom: number;
 }
 
 export interface ThirdPersonStage {
@@ -366,19 +373,31 @@ export function createThirdPersonStage(
   landing.castShadow = true;
   stairGroup.add(landing);
 
-  // —— 烟层：从房内看到的半透明体积 ——
-  const smokeMaterial = new THREE.MeshBasicMaterial({
+  // —— 烟层：贴天花板向下压，低姿能把视线留在烟层下方 ——
+  const smokeBandMaterial = new THREE.MeshBasicMaterial({
     color: 0xa9b4bf,
     transparent: true,
     opacity: 0,
     depthWrite: false,
     side: THREE.BackSide,
   });
-  const smokeBox = new THREE.Mesh(
+  const smokeBandMesh = new THREE.Mesh(
     new THREE.BoxGeometry(ROOM - 0.12, 1, ROOM - 0.12),
-    smokeMaterial
+    smokeBandMaterial
   );
-  scene.add(smokeBox);
+  scene.add(smokeBandMesh);
+  const smokeCapMaterial = new THREE.MeshBasicMaterial({
+    color: 0xc2cad1,
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+    side: THREE.BackSide,
+  });
+  const smokeCapMesh = new THREE.Mesh(
+    new THREE.BoxGeometry(ROOM - 0.16, 1, ROOM - 0.16),
+    smokeCapMaterial
+  );
+  scene.add(smokeCapMesh);
 
   // —— 火焰：固定数量的加法混合精灵，按最旺的格子分配 ——
   const flameMap = flameTexture();
@@ -406,6 +425,9 @@ export function createThirdPersonStage(
   // —— 玩家：优先 GLB，失败或未加载完时用胶囊占位 ——
   const playerRoot = new THREE.Group();
   scene.add(playerRoot);
+  /** 姿态枢轴：只负责低姿/匍匐的压缩与前倾，不影响玩家朝向。 */
+  const bodyPivot = new THREE.Group();
+  playerRoot.add(bodyPivot);
 
   const fallback = new THREE.Group();
   const suitMaterial = new THREE.MeshStandardMaterial({
@@ -431,7 +453,7 @@ export function createThirdPersonStage(
   stripe.rotation.x = Math.PI / 2;
   stripe.position.y = 0.9;
   fallback.add(stripe);
-  playerRoot.add(fallback);
+  bodyPivot.add(fallback);
 
   const blobShadow = new THREE.Mesh(
     new THREE.CircleGeometry(0.42, 24),
@@ -464,6 +486,9 @@ export function createThirdPersonStage(
   let disposed = false;
   let heading = Math.PI / 2;
   let walkPhase = 0;
+  let stance: Stance = 'upright';
+  let eye = STANCE_EYE.upright;
+  let smokeBottom = WALL_H;
   let exitInfo: ExitInfo | null = null;
   let doorOpen = false;
 
@@ -498,7 +523,7 @@ export function createThirdPersonStage(
           object.frustumCulled = false;
         }
       });
-      playerRoot.add(root);
+      bodyPivot.add(root);
       model = loaded;
       fallback.visible = false;
       playClip('Idle');
@@ -602,8 +627,14 @@ export function createThirdPersonStage(
   resize();
   window.addEventListener('resize', resize);
 
-  function updateCamera(px: number, pz: number, dt: number, snap: boolean): void {
-    const targetY = 1.05;
+  function updateCamera(
+    px: number,
+    pz: number,
+    dt: number,
+    snap: boolean,
+    eye: number
+  ): void {
+    const targetY = eye;
     const cosPitch = Math.cos(pitch);
     const desired = new THREE.Vector3(
       px + Math.sin(yaw) * cosPitch * distance,
@@ -656,10 +687,16 @@ export function createThirdPersonStage(
     let smokeAvg = 0;
     for (const cell of room.cells) smokeAvg += cell.smoke;
     smokeAvg /= Math.max(1, room.cells.length);
-    const smokeHeight = 0.6 + smokeAvg * 1.9;
-    smokeBox.scale.y = smokeHeight;
-    smokeBox.position.y = smokeHeight / 2;
-    smokeMaterial.opacity = clamp01(smokeAvg * 0.5);
+    const band = smokeBand(smokeAvg, WALL_H);
+    smokeBandMesh.scale.y = band.height;
+    smokeBandMesh.position.y = band.bottom + band.height / 2;
+    smokeBandMaterial.opacity = band.opacity;
+    // 贴天花板的一层更浓，俯视时能看出“上面全是烟”。
+    const capHeight = 0.6;
+    smokeCapMesh.scale.y = capHeight;
+    smokeCapMesh.position.y = WALL_H - capHeight / 2;
+    smokeCapMaterial.opacity = band.capOpacity;
+    smokeBottom = band.bottom;
 
     // 火焰：按燃烧强度取前 8 格。
     const burning = room.cells
@@ -727,6 +764,16 @@ export function createThirdPersonStage(
     }
     playerRoot.rotation.y = heading;
 
+    // 姿态：低姿压缩并微前倾，匍匐把身体放平；镜头视线同步降低。
+    stance = actor.stance ?? 'upright';
+    const targetScaleY = stance === 'low' ? 0.78 : 1;
+    const targetPitch = stance === 'crawl' ? 1.32 : stance === 'low' ? 0.12 : 0;
+    const stanceBlend = 1 - Math.exp(-10 * dt);
+    bodyPivot.scale.y += (targetScaleY - bodyPivot.scale.y) * stanceBlend;
+    bodyPivot.rotation.x += (targetPitch - bodyPivot.rotation.x) * stanceBlend;
+    bodyPivot.position.y += ((stance === 'crawl' ? 0.06 : 0) - bodyPivot.position.y) * stanceBlend;
+    eye += (STANCE_EYE[stance] - eye) * stanceBlend;
+
     const walking = Boolean(input.moving);
     if (model) {
       playClip(walking ? 'Walk' : 'Idle');
@@ -754,7 +801,7 @@ export function createThirdPersonStage(
       (mesh.material as THREE.MeshStandardMaterial).color.setHex(MARKER_COLORS[marker.state]);
     }
 
-    updateCamera(px, pz, dt, snap);
+    updateCamera(px, pz, dt, snap, eye);
   }
 
   /** 设置当前房间的出口；同一 linkId 只重置一次门的状态。 */
@@ -836,7 +883,7 @@ export function createThirdPersonStage(
     const height = canvas.clientHeight || window.innerHeight || 1;
     const projected = new THREE.Vector3(
       playerRoot.position.x,
-      1.05,
+      eye,
       playerRoot.position.z
     ).project(camera);
     return {
@@ -859,6 +906,9 @@ export function createThirdPersonStage(
       yaw,
       pitch,
       distance,
+      stance,
+      eye,
+      smokeBottom,
     };
   }
 

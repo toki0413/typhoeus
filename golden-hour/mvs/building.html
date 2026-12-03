@@ -881,6 +881,24 @@
         color: var(--ink);
         font: 12px/1 var(--sans);
       }
+      .hud-btn {
+        align-self: end;
+        padding: 7px 10px;
+        border-radius: 8px;
+        border: 1px solid var(--panel-border);
+        background: rgba(229, 181, 103, 0.1);
+        color: var(--accent);
+        font: 600 12px/1 var(--sans);
+        white-space: nowrap;
+        cursor: pointer;
+      }
+      .hud-btn:active {
+        transform: translateY(1px);
+      }
+      .hud-btn[aria-pressed="false"] {
+        color: var(--muted);
+        background: rgba(255, 255, 255, 0.03);
+      }
       .hud-stats {
         display: flex;
         gap: 16px;
@@ -1225,6 +1243,7 @@
         }
         .hud-controls {
           gap: 8px;
+          flex-wrap: wrap;
         }
         .hud-field {
           flex: 1;
@@ -1232,6 +1251,10 @@
         .hud-field select {
           width: 100%;
           min-width: 0;
+        }
+        .hud-btn {
+          flex: 0 0 auto;
+          min-height: 36px;
         }
         .hud-stats {
           width: 100%;
@@ -1450,6 +1473,8 @@
       <div class="hud-controls">
         <label class="hud-field"><span>任务</span><select id="mission-select" aria-label="选择任务"></select></label>
         <label class="hud-field"><span>户型</span><select id="layout-select" aria-label="选择户型"></select></label>
+        <button id="stance-toggle" class="hud-btn" type="button" aria-keyshortcuts="c">姿态 · 站姿</button>
+        <button id="sound-toggle" class="hud-btn" type="button" aria-keyshortcuts="m" aria-pressed="true">声音 开</button>
       </div>
       <div class="hud-stats">
         <div class="hud-stat"><span>所在</span><b id="hud-room" class="accent">--</b></div>
@@ -1484,7 +1509,7 @@
       <section class="tab-panel" data-panel="routes">
         <h2>可选路线</h2>
         <div id="routes"></div>
-        <p class="flow-help">行动顺序：走到门口按 E 开门/上楼 → 进入房间 → 牵/背 → 门口确认</p>
+        <p class="flow-help">行动顺序：走到门口按 E 开门/上楼 → 进入房间 → 牵/背 → 门口确认；浓烟里按 C 降低姿态</p>
       </section>
       <section class="tab-panel" data-panel="objectives" hidden>
         <h2>任务目标</h2>
@@ -1525,7 +1550,7 @@
     <section class="panel" id="hint" hidden>
       <div><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> 选择路线 · <kbd>R</kbd> 重算 · 点击居民牵出/背出</div>
       <div>多区域：带离后走到门口，按“确认送达”。</div>
-      <div><kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> / 方向键移动 · 触屏用方向键</div>
+      <div><kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> / 方向键移动 · <kbd>C</kbd> 切换站姿/低姿/匍匐 · <kbd>M</kbd> 静音</div>
       <div>风向会改变烟路。</div>
     </section>
 

@@ -259,6 +259,56 @@ try {
       check(profile.name, '桌面方向键隐藏（键盘操作）', !layout.padVisible);
     }
 
+    // 低姿/匍匐：按 C 循环，镜头视线应随之降低。
+    const uprightEye = layout.stageDebug?.eye ?? 0;
+    await page.keyboard.press('c');
+    await page
+      .waitForFunction(() => window.__ghStage?.debug?.().stance === 'low', { timeout: 5000 })
+      .catch(() => undefined);
+    await page
+      .waitForFunction(() => (window.__ghStage?.debug?.().eye ?? 9) < 0.9, { timeout: 5000 })
+      .catch(() => undefined);
+    const lowPose = await page.evaluate(() => window.__ghStage?.debug?.() ?? null);
+    check(profile.name, '按 C 切到低姿', lowPose?.stance === 'low', lowPose?.stance);
+    check(
+      profile.name,
+      '低姿视线低于站姿',
+      Boolean(lowPose && lowPose.eye < uprightEye - 0.1),
+      lowPose ? `${lowPose.eye.toFixed(2)} / ${uprightEye.toFixed(2)}` : '无数据'
+    );
+
+    await page.keyboard.press('c');
+    await page
+      .waitForFunction(() => window.__ghStage?.debug?.().stance === 'crawl', { timeout: 5000 })
+      .catch(() => undefined);
+    await page
+      .waitForFunction(() => (window.__ghStage?.debug?.().eye ?? 9) < 0.68, { timeout: 5000 })
+      .catch(() => undefined);
+    const crawlPose = await page.evaluate(() => window.__ghStage?.debug?.() ?? null);
+    check(profile.name, '再按 C 切到匍匐', crawlPose?.stance === 'crawl', crawlPose?.stance);
+    check(
+      profile.name,
+      '匍匐视线低于低姿',
+      Boolean(crawlPose && lowPose && crawlPose.eye < lowPose.eye - 0.08),
+      crawlPose ? `${crawlPose.eye.toFixed(2)} / ${lowPose?.eye.toFixed(2)}` : '无数据'
+    );
+
+    // 回到站姿，避免后续门口交互受低姿态影响。
+    await page.keyboard.press('c');
+    await page
+      .waitForFunction(() => window.__ghStage?.debug?.().stance === 'upright', {
+        timeout: 5000,
+      })
+      .catch(() => undefined);
+    const stanceButton = await page.evaluate(
+      () => document.getElementById('stance-toggle')?.textContent ?? ''
+    );
+    check(profile.name, '姿态按钮显示当前姿态', stanceButton.includes('站姿'), stanceButton);
+    const soundButton = await page.evaluate(
+      () => document.getElementById('sound-toggle')?.textContent ?? ''
+    );
+    check(profile.name, 'HUD 提供声音开关', soundButton.includes('声音'), soundButton);
+
     // 门口交互：先开门，再进入相邻房间。触屏点提示，桌面点按钮或按 E。
     await page
       .waitForFunction(
@@ -343,14 +393,24 @@ try {
       );
     }
 
-    const carry = await page.$('#residents button[data-rescue$=":carry"]');
-    if (!carry) throw new Error('找不到背出按钮');
-    if (profile.hasTouch) await carry.tap();
-    else await carry.click();
+    // 居民面板会随血量和距离重绘；按住元素句柄容易在重绘时失效，改为按选择器重新查找。
+    const tapSelector = async (selector) => {
+      for (let attempt = 0; attempt < 4; attempt++) {
+        await page.waitForSelector(selector, { timeout: 20000 });
+        try {
+          if (profile.hasTouch) await page.tap(selector);
+          else await page.click(selector);
+          return;
+        } catch (error) {
+          if (!/detached/i.test(String(error))) throw error;
+        }
+      }
+      throw new Error(`点击 ${selector} 时元素持续重绘`);
+    };
+
+    await tapSelector('#residents button[data-rescue$=":carry"]');
     await page.waitForSelector('#residents [data-confirm]', { timeout: 20000 });
-    const confirm = await page.$('#residents [data-confirm]');
-    if (profile.hasTouch) await confirm.tap();
-    else await confirm.click();
+    await tapSelector('#residents [data-confirm]');
     await page.waitForFunction(
       () => (document.getElementById('hud-resident')?.textContent ?? '').includes('1/10'),
       { timeout: 15000 }

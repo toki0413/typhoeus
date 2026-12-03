@@ -67,6 +67,9 @@ import { createThirdPersonStage, type ThirdPersonStage } from './render/thirdPer
 import { residentMarkers, residentVisualState } from './render/residents';
 import { installDiagnostics } from './app/diagnostics';
 import { createMovementInput } from './app/buildingInput';
+import { createBuildingAudio } from './audio/buildingAudio';
+import { STANCE_LABEL, nextStance } from './app/stance';
+import { DEFAULT_SETTINGS, loadSettings, saveSettings } from './app/prefs';
 import {
   bestStorageKey,
   readBest,
@@ -165,6 +168,21 @@ let actor = createActor();
 let loadout: CarryLoadout = createToolLoadout();
 // 建筑入口按消防员佩戴空呼处理：烟热仍会累积，但足以支撑多次进出救援。
 actor.masked = true;
+
+/** 声音与姿态偏好沿用全局设置；隐私模式下读不到就退回默认值。 */
+let settings = (() => {
+  try {
+    const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+    return loadSettings(window.localStorage, reduced);
+  } catch {
+    return { ...DEFAULT_SETTINGS };
+  }
+})();
+const audio = createBuildingAudio({ muted: settings.muted, volume: settings.volume });
+/** 浏览器要求用户手势后才能出声：第一次按键/点击时解锁。 */
+const unlockAudio = (): void => audio.unlock();
+window.addEventListener('pointerdown', unlockAudio, { once: true });
+window.addEventListener('keydown', unlockAudio, { once: true });
 
 /** 在 202 的指定格放置一名居民，并写入初始健康/恐慌。 */
 function residentAt(
@@ -370,6 +388,8 @@ const movement = createMovementInput(window, document, (key) => {
   if (key === '3') takeRoute(2);
   if (key === 'r') recalcRoutes();
   if (key === 'e') interact();
+  if (key === 'c') cycleStance();
+  if (key === 'm') toggleSound();
 });
 
 function addLog(text: string, kind: 'info' | 'ok' | 'danger' = 'info'): void {
@@ -1045,6 +1065,7 @@ function interact(): void {
   if (!state.near) return;
   if (!state.open) {
     stage3d.openExit();
+    audio.cue('door');
     addLog('门已打开。', 'ok');
     updateInteract();
     return;
@@ -1063,10 +1084,13 @@ function takeLink(link: RoomLink): void {
   };
   const travel = travelRoute(def.building, single, actor, currentRoom);
   if (!travel.ok) {
+    audio.cue('lock');
     addLog('这条通道现在过不去，重新规划。', 'danger');
     recalcRoutes();
     return;
   }
+  if (link.kind === 'stair') audio.cue('stair');
+  else if (link.kind !== 'door') audio.cue('door');
 
   const before = sampleRoom(roomOf(targetRoom()));
   const at = roomOf(targetRoom()).t;
@@ -1129,6 +1153,45 @@ function beginFade(swap: () => void): void {
 }
 
 interactButton?.addEventListener('click', interact);
+
+// —— 姿态与声音：键盘 C/M 与 HUD 按钮共用同一入口 ——
+const stanceButton = document.getElementById('stance-toggle') as HTMLButtonElement | null;
+const soundButton = document.getElementById('sound-toggle') as HTMLButtonElement | null;
+
+function paintStance(): void {
+  if (!stanceButton) return;
+  stanceButton.textContent = `姿态 · ${STANCE_LABEL[actor.stance]}`;
+  stanceButton.setAttribute('aria-label', `当前${STANCE_LABEL[actor.stance]}，按 C 切换姿态`);
+}
+
+function cycleStance(): void {
+  if (ended || quizOpen || fadeLock) return;
+  actor.stance = nextStance(actor.stance);
+  paintStance();
+  updateInteract();
+}
+
+function paintSound(): void {
+  if (!soundButton) return;
+  soundButton.textContent = settings.muted ? '声音 关' : '声音 开';
+  soundButton.setAttribute('aria-pressed', String(!settings.muted));
+}
+
+function toggleSound(): void {
+  settings = { ...settings, muted: !settings.muted };
+  audio.setMuted(settings.muted);
+  try {
+    saveSettings(window.localStorage, settings);
+  } catch {
+    // 隐私模式写不进去不影响本局。
+  }
+  paintSound();
+}
+
+stanceButton?.addEventListener('click', cycleStance);
+soundButton?.addEventListener('click', toggleSound);
+paintStance();
+paintSound();
 
 function handleRescue(id: string, verb: RescueVerb): void {
   if (ended) return;
@@ -1386,6 +1449,7 @@ function collectRun(): RunResult {
 function restoreFromSave(save: GameSave): void {
   def = save.def;
   actor = save.actor;
+  paintStance();
   // 旧存档没有器材余量：保留当前新建的一套。
   if (save.loadout) loadout = save.loadout;
   // 多区域存档恢复 household；单区域存档恢复唯一人群。
@@ -1555,6 +1619,14 @@ function updateWorld(dt: number): void {
   checkOutcome();
 }
 
+/** 当前房间平均燃烧强度，供音效层调节火焰底噪。 */
+function roomFireAverage(): number {
+  const room = roomOf(currentRoom);
+  let sum = 0;
+  for (const cell of room.cells) sum += cell.fire;
+  return sum / Math.max(1, room.cells.length);
+}
+
 /** 每帧渲染：3D 第三人称或 2D 娃娃屋，加性能面板。 */
 function renderWorld(dt: number): void {
   if (stage3d) {
@@ -1601,6 +1673,18 @@ function renderWorld(dt: number): void {
     );
     view2d!.render();
   }
+
+  // 音效跟随当前房间与角色状态；答题、结算与黑场期间静音。
+  audio.update(
+    {
+      active: !ended && !quizOpen && !fadeLock,
+      fire: roomFireAverage(),
+      smoke: clamp01(actor.exposure.smoke),
+      stance: actor.stance,
+      moving: lastMove !== null,
+    },
+    dt
+  );
 
   // 性能面板：只在 ?perf=1 时显示，避免影响正常 HUD。
   perfFrames += 1;
