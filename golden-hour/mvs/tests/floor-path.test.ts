@@ -35,8 +35,10 @@ describe('楼层点击寻路', () => {
     );
     expect(steps).not.toBeNull();
     const door = port ? portPoint(corridor, port) : null;
-    expect(steps?.[0]).toMatchObject({ x: door!.x, z: door!.z });
-    expect(steps?.[0]?.linkId).toBe(port?.linkId);
+    // 先到门前正前方，再垂直穿门洞。
+    expect(steps?.[0]?.linkId).toBeUndefined();
+    expect(steps?.[1]).toMatchObject({ x: door!.x, z: door!.z });
+    expect(steps?.[1]?.linkId).toBe(port?.linkId);
   });
 
   it('目标落在房间外返回 null', () => {

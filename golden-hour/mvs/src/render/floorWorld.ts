@@ -35,6 +35,8 @@ export interface FloorWorld {
   colliders: THREE.Object3D[];
   /** 已打开的门 link id。 */
   setDoors(openIds: string[]): void;
+  /** 所有房间的地砖按当前火场状态重新上色。 */
+  updateStates(states: Record<string, RoomState>): void;
   /** 推进门板动画。 */
   update(dt: number): void;
   /** 命中的门板对应的 link id；不是门返回 null。 */
@@ -112,6 +114,8 @@ export function createFloorWorld(
   const colliders: THREE.Object3D[] = [];
   const doorVisuals = new Map<string, DoorVisual>();
   const doorMeshLinks = new Map<THREE.Object3D, string>();
+  /** 每个房间的地砖材质，供火场状态实时上色。 */
+  const roomTileMaterials = new Map<string, THREE.MeshStandardMaterial[]>();
 
   const wallMaterial = new THREE.MeshStandardMaterial({
     color: 0x262d35,
@@ -161,6 +165,7 @@ export function createFloorWorld(
     const cols = Math.round(ROOM / CELL_SIZE);
     const geometry = new THREE.PlaneGeometry(CELL_SIZE * 0.96, CELL_SIZE * 0.96);
     const state = states[room.id];
+    const materials: THREE.MeshStandardMaterial[] = [];
     for (let y = 0; y < cols; y++) {
       for (let x = 0; x < cols; x++) {
         const index = y * cols + x;
@@ -169,6 +174,7 @@ export function createFloorWorld(
           roughness: 0.92,
           metalness: 0.04,
         });
+        materials.push(material);
         const tile = new THREE.Mesh(geometry, material);
         tile.rotation.x = -Math.PI / 2;
         tile.position.set(
@@ -180,6 +186,7 @@ export function createFloorWorld(
         group.add(tile);
       }
     }
+    roomTileMaterials.set(room.id, materials);
   };
 
   const addWallSide = (room: RoomPlan, side: Side, ports: DoorPort[]): void => {
@@ -318,6 +325,15 @@ export function createFloorWorld(
     });
   }
 
+  function updateStates(states: Record<string, RoomState>): void {
+    for (const [roomId, materials] of roomTileMaterials) {
+      const state = states[roomId];
+      for (let i = 0; i < materials.length; i++) {
+        materials[i].color.copy(tileColor(state, i));
+      }
+    }
+  }
+
   function doorLinkAt(object: THREE.Object3D): string | null {
     let node: THREE.Object3D | null = object;
     while (node) {
@@ -328,5 +344,5 @@ export function createFloorWorld(
     return null;
   }
 
-  return { group, colliders, setDoors, update, doorLinkAt, dispose };
+  return { group, colliders, setDoors, updateStates, update, doorLinkAt, dispose };
 }

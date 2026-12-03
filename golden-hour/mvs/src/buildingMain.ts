@@ -391,6 +391,7 @@ function finishWalk(link: RoomLink, destId: string, local: { x: number; z: numbe
   const at = roomOf(targetRoom()).t;
   const before = sampleRoom(roomOf(targetRoom()));
   currentRoom = destId;
+  if (destId.startsWith('stair')) stairEnterAt = performance.now();
   if (link.kind === 'door') lastDoorLinkId = link.id;
   if (currentRoom === def.targetRoom) visitedTarget = true;
   actor.x = local.x;
@@ -407,7 +408,9 @@ function finishWalk(link: RoomLink, destId: string, local: { x: number; z: numbe
   });
   addLog(`进入 ${roomDisplayName(currentRoom)}`);
   recalcRoutes();
-  // 走路进门时保持原有镜头方向，避免按住 W 时被自动转向带偏。
+  // 走路进门时先保持镜头方向；等角色停下再转向下一道门，避免按住 W 被带偏。
+  pendingFace = true;
+  pendingFaceAt = performance.now();
   syncResidents();
   refreshTools();
   updateHud();
@@ -416,6 +419,7 @@ function finishWalk(link: RoomLink, destId: string, local: { x: number; z: numbe
 
 /** 进入房间后让镜头朝向下一段路线的门；没有路线时朝向房间中心。 */
 function faceNextExit(): void {
+  pendingFace = false;
   if (!stage3d || !floorPlan) return;
   const room = floorPlan.byId[currentRoom];
   if (!room) return;
@@ -1381,6 +1385,7 @@ function takeLink(link: RoomLink, soft = false): void {
   const fade = soft ? beginSoftFade : beginFade;
   fade(() => {
     currentRoom = travel.roomId;
+    if (currentRoom.startsWith('stair')) stairEnterAt = performance.now();
     if (link.kind === 'door') lastDoorLinkId = link.id;
     if (currentRoom === def.targetRoom) visitedTarget = true;
     syncPanelTab();
@@ -1476,6 +1481,7 @@ function finishClimb(): void {
   climbFeetY = null;
 
   currentRoom = active.toRoom;
+  if (currentRoom.startsWith('stair')) stairEnterAt = performance.now();
   if (currentRoom === def.targetRoom) visitedTarget = true;
   syncPanelTab();
   // 落在本层楼梯口（与动画终点一致），不产生位置跳变。
@@ -1986,6 +1992,11 @@ let autoIndex = 0;
 let autoWalk = false;
 /** 本帧是否由自动行走驱动，供镜头自动跟随。 */
 let autoFollowing = false;
+/** 进入楼梯间的时间；停留片刻后自动开始上下楼。 */
+let stairEnterAt = 0;
+/** 走进新房间后，等角色停下来再转向下一道门，避免按住方向键时被抢镜头。 */
+let pendingFace = false;
+let pendingFaceAt = 0;
 
 function stopAutoWalk(): void {
   autoPath = [];
@@ -2039,7 +2050,9 @@ function stepAutoWalk(dt: number): { x: number; z: number } | null {
   const dx = point.x - global.x;
   const dz = point.z - global.z;
   const distance = Math.hypot(dx, dz);
-  if (distance < 0.26) {
+  // 低帧率时一帧可能跨过整段；按本帧步长放宽到达判定，避免漏掉门洞拐点。
+  const advance = Math.max(0.28, actorSpeed(actor, 2.2) * Math.min(dt, 0.25) * 1.15);
+  if (distance < advance) {
     autoIndex += 1;
     return stepAutoWalk(dt);
   }
@@ -2083,6 +2096,22 @@ function updateWorld(dt: number): void {
     if (progress >= 1) finishClimb();
   } else {
     ensureFloorPlan();
+    // 进入楼梯间后稍作停留就自动上下楼，不再要求按 E；点击路径走完时也走同一入口。
+    if (
+      !climb &&
+      !autoWalk &&
+      currentRoom.startsWith('stair') &&
+      performance.now() - stairEnterAt > 700
+    ) {
+      const stairLink = nextLink();
+      if (stairLink && stairLink.kind === 'stair') {
+        beginStairClimb(stairLink);
+        if (climb) {
+          lastMove = null;
+          return;
+        }
+      }
+    }
     // 任意房间都能自由走动；WASD 优先，没有输入时走点击路径。
     const input = movement.vector();
     if (input) {
@@ -2142,6 +2171,11 @@ function updateWorld(dt: number): void {
     }
   }
 
+  // 刚走过的房间：停下 0.3s 后把镜头转向下一道门。
+  if (pendingFace && !lastMove && !autoWalk && performance.now() - pendingFaceAt > 300) {
+    faceNextExit();
+  }
+
   const stepStart = perfMode ? performance.now() : 0;
   acc += dt;
   while (acc >= FIXED_DT) {
@@ -2186,6 +2220,7 @@ function renderWorld(dt: number): void {
       markers,
       feetY: climbFeetY ?? undefined,
       follow: autoFollowing,
+      rooms: roomStates(),
     });
     stage3d.render();
     updateInteract();

@@ -90,8 +90,28 @@ export function findFloorPath(
   for (let i = 0; i < hops.length; i++) {
     const hop = hops[i];
     const mid = portPoint(hop.from, hop.port);
+    // 先走到门口正前方，再垂直穿门；否则斜线会沿墙滑到门框外卡住。
+    const normal =
+      hop.port.side === 'east'
+        ? { x: 1, z: 0 }
+        : hop.port.side === 'west'
+          ? { x: -1, z: 0 }
+          : hop.port.side === 'north'
+            ? { x: 0, z: 1 }
+            : { x: 0, z: -1 };
+    steps.push({
+      x: mid.x - normal.x * 0.95,
+      z: mid.z - normal.z * 0.95,
+      roomId: hop.from.id,
+    });
     steps.push({ ...mid, roomId: hop.from.id, linkId: hop.port.linkId });
     room = plan.byId[hop.port.to] ?? room;
+    // 穿门后先沿门洞方向再走 0.9m，确保整个人进了邻房，避免斜线蹭门框。
+    steps.push({
+      x: mid.x + normal.x * 0.9,
+      z: mid.z + normal.z * 0.9,
+      roomId: room.id,
+    });
     // 换房后先回到房间中心，再走向下一道门，避免斜线切墙或蹭到家具。
     if (i < hops.length - 1) {
       steps.push({ x: room.center.x, z: room.center.z, roomId: room.id });

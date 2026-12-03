@@ -56,6 +56,8 @@ export interface ThirdPersonSyncInput {
   feetY?: number;
   /** 点击自动行走时让镜头自动回到角色身后。 */
   follow?: boolean;
+  /** 本层所有房间的模拟状态；用于邻房火场实时上色。 */
+  rooms?: Record<string, RoomState>;
 }
 
 /** 点击拾取结果：地面点、所在房间，或点中的门。 */
@@ -793,6 +795,8 @@ export function createThirdPersonStage(
   let smokeBottom = WALL_H;
   /** 上次手动拖拽镜头的时间；自动跟随时短暂让位给手动环视。 */
   let lastLookAt = 0;
+  /** 上次刷新邻房地砖火场配色的时间。 */
+  let lastWorldPaint = 0;
 
   function playClip(name: string): void {
     if (!model || currentClip === name) return;
@@ -1091,8 +1095,13 @@ export function createThirdPersonStage(
       light.intensity = clamp01(entry.cell.fire) * 3.2;
     }
 
-    // 门板由整层实景统一开合。
+    // 门板由整层实景统一开合；邻房火场每 150ms 重新上色。
     floorWorld?.update(dt);
+    const paintNow = performance.now();
+    if (floorWorld && input.rooms && paintNow - lastWorldPaint > 150) {
+      floorWorld.updateStates(input.rooms);
+      lastWorldPaint = paintNow;
+    }
 
     // 玩家位置与朝向；跨房间传送时直接吸附镜头。
     // 玩家使用全局平面坐标：房间中心 + 房间内局部坐标。
