@@ -1174,9 +1174,17 @@ function updateInteract(): void {
   if (!interactButton) return;
 
   let label: string | null = null;
-  // 同层门/窗优先：用平面上的真实门洞判断远近。
-  const portHit = nearestPort(['door', 'window']);
-  if (portHit) {
+  const stairLink =
+    link && link.kind === 'stair' && currentRoom.startsWith('stair') ? link : null;
+  // 楼梯间里“上楼/下楼”优先于门口提示。
+  if (stairLink) {
+    const nextRoom = stairLink.a === currentRoom ? stairLink.b : stairLink.a;
+    const up = roomFloor(nextRoom) > roomFloor(currentRoom);
+    label = `${up ? '上楼' : '下楼'} · ${roomDisplayName(nextRoom)}`;
+  }
+  // 同层门/窗：用平面上的真实门洞判断远近。
+  const portHit = stairLink ? null : nearestPort(['door', 'window']);
+  if (!label && portHit) {
     const target = roomDisplayName(portHit.port.to);
     if (portHit.port.kind === 'window') {
       label = `翻窗 · ${target}`;
@@ -1187,13 +1195,20 @@ function updateInteract(): void {
     }
   }
   if (!label && link) {
-    const state = stage3d.exitState(actor);
-    if (state.near) {
+    if (link.kind === 'stair' && currentRoom.startsWith('stair')) {
+      // 楼梯间里站在任意位置都能上下楼，不必先走到特定角落。
       const nextRoom = link.a === currentRoom ? link.b : link.a;
-      const target = roomDisplayName(nextRoom);
-      if (link.kind === 'door') label = state.open ? `进入 · ${target}` : `开门 · ${target}`;
-      else if (link.kind === 'stair') label = `上楼 · ${target}`;
-      else label = `${exitVerb(link.kind)} · ${target}`;
+      const up = roomFloor(nextRoom) > roomFloor(currentRoom);
+      label = `${up ? '上楼' : '下楼'} · ${roomDisplayName(nextRoom)}`;
+    } else {
+      const state = stage3d.exitState(actor);
+      if (state.near) {
+        const nextRoom = link.a === currentRoom ? link.b : link.a;
+        const target = roomDisplayName(nextRoom);
+        if (link.kind === 'door') label = state.open ? `进入 · ${target}` : `开门 · ${target}`;
+        else if (link.kind === 'stair') label = `上楼 · ${target}`;
+        else label = `${exitVerb(link.kind)} · ${target}`;
+      }
     }
   }
   if (!label) {
@@ -1213,6 +1228,12 @@ function updateInteract(): void {
 /** E 键 / 点击提示：先开门，再进入；楼梯与窗直接进入；脚边有补给时优先取用。 */
 function interact(): void {
   if (!stage3d || ended || quizOpen || fadeLock || climb) return;
+  const routeLink = nextLink();
+  // 楼梯间里优先响应“上楼/下楼”，即使正站在门口。
+  if (routeLink && routeLink.kind === 'stair' && currentRoom.startsWith('stair')) {
+    beginStairClimb(routeLink);
+    return;
+  }
   const portHit = nearestPort(['door', 'window']);
   if (portHit) {
     const link = roomLinkById(portHit.port.linkId);
@@ -1226,11 +1247,23 @@ function interact(): void {
       updateInteract();
       return;
     }
-    takeLink(link, true);
+    // 门已开：直接落到邻房门内侧，不黑场、不用软过渡。
+    const dest = floorPlan?.byId[portHit.port.to] ?? null;
+    const destPort = dest?.ports.find((item) => item.linkId === portHit.port.linkId) ?? null;
+    if (dest && destPort) {
+      const local = entryPoint(dest, destPort, 1.1);
+      finishWalk(link, dest.id, local);
+    } else {
+      takeLink(link, true);
+    }
     return;
   }
   const link = nextLink();
   if (link) {
+    if (link.kind === 'stair' && currentRoom.startsWith('stair')) {
+      beginStairClimb(link);
+      return;
+    }
     const state = stage3d.exitState(actor);
     if (state.near) {
       if (!state.open) {
@@ -1936,8 +1969,7 @@ function updateWorld(dt: number): void {
     // 任意房间都能自由走动；跨房间走门/楼梯或点路线卡片。
     const input = movement.vector();
     lastMove = input ? worldMove(input) : null;
-    const shaftRoom = currentRoom.startsWith('stair');
-    if (stage3d && floorPlan && !shaftRoom) {
+    if (stage3d && floorPlan) {
       if (lastMove) {
         // 同层连续移动：全局坐标 → 楼层碰撞 → 按目标房间决定是否换房。
         const room = floorPlan.byId[currentRoom];
@@ -1952,7 +1984,7 @@ function updateWorld(dt: number): void {
           openedLinks.has(id)
         );
         const dest = floorPlan.byId[result.roomId];
-        if (dest && dest.id !== currentRoom && dest.kind !== 'stair') {
+        if (dest && dest.id !== currentRoom) {
           const link =
             def.building.links.find(
               (item) =>
@@ -2014,7 +2046,6 @@ function renderWorld(dt: number): void {
       .filter((marker) => marker.roomId === currentRoom)
       .map((marker) => ({ x: marker.x, z: marker.z, state: marker.state }));
     ensureFloorPlan();
-    stage3d.setShaft(shaftLevel());
     stage3d.setProps(
       currentProps().map((prop) => ({ ...prop, used: usedProps.has(prop.id) }))
     );

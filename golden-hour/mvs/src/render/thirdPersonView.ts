@@ -126,8 +126,6 @@ export interface ThirdPersonStage {
   constrain(actor: { x: number; z: number }): void;
   /** 设置当前房间的补给点；同 id 重复设置不会重建几何。 */
   setProps(props: StageProp[]): void;
-  /** 进入/退出连续楼梯井；level 为当前楼层，null 表示普通房间。 */
-  setShaft(level: number | null): void;
   /** 设置同层平面；null 时回到旧单房间行为。 */
   setFloor(plan: FloorPlan | null): void;
   /** 切换当前房间；细节组与外壳一起更新。 */
@@ -469,7 +467,7 @@ export function createThirdPersonStage(
     for (const room of floorPlan.rooms) {
       if (room.id === currentRoomId) continue;
       const group = new THREE.Group();
-      group.position.set(room.center.x, 0, room.center.z);
+      group.position.set(room.center.x, floorY, room.center.z);
       const slab = new THREE.Mesh(
         new THREE.BoxGeometry(ROOM + 0.2, 0.12, ROOM + 0.2),
         shellMaterial
@@ -508,25 +506,56 @@ export function createThirdPersonStage(
   let floorPlan: FloorPlan | null = null;
   let currentRoomId: string | null = null;
   const roomCenter = { x: 0, z: 0 };
+  let floorY = 0;
+
+  /** 楼层里每座楼梯间都放一个楼梯井；不在本层的隐藏。 */
+  function ensureShafts(): void {
+    if (!floorPlan) {
+      for (const shaft of shaftInstances.values()) shaft.group.visible = false;
+      activeShaftIds = new Set();
+      return;
+    }
+    const ids = new Set<string>();
+    for (const room of floorPlan.rooms) {
+      if (room.kind !== 'stair') continue;
+      ids.add(room.id);
+      let shaft = shaftInstances.get(room.id);
+      if (!shaft) {
+        shaft = createStairShaft();
+        shaftRoot.add(shaft.group);
+        shaftInstances.set(room.id, shaft);
+      }
+      shaft.group.position.set(room.center.x, 0, room.center.z);
+      shaft.group.visible = true;
+    }
+    for (const [id, shaft] of shaftInstances) {
+      if (!ids.has(id)) shaft.group.visible = false;
+    }
+    activeShaftIds = ids;
+  }
 
   function applyRoomTransform(): void {
     const room = floorPlan && currentRoomId ? floorPlan.byId[currentRoomId] ?? null : null;
+    floorY = floorPlan ? floorPlan.floor * SHAFT_LEVEL_H : 0;
     if (room) {
       roomCenter.x = room.center.x;
       roomCenter.z = room.center.z;
-      roomGroup.position.set(room.center.x, 0, room.center.z);
+      roomGroup.position.set(room.center.x, floorY, room.center.z);
+      // 楼梯间用楼梯井代替房间细节，两侧都保留同层其他房间的外壳。
+      roomGroup.visible = room.kind !== 'stair';
       sofa.visible = room.kind === 'room';
       drum.visible = room.kind === 'room';
-      shaft.group.position.set(room.center.x, 0, room.center.z);
     } else {
       roomCenter.x = 0;
       roomCenter.z = 0;
       roomGroup.position.set(0, 0, 0);
+      roomGroup.visible = true;
       sofa.visible = true;
       drum.visible = true;
     }
     rebuildWalls(room);
     rebuildShells();
+    ensureShafts();
   }
 
   function setFloor(plan: FloorPlan | null): void {
@@ -786,10 +815,11 @@ export function createThirdPersonStage(
     return mesh;
   });
 
-  // —— 连续楼梯井：只在楼梯间显示，三层共用同一空间 ——
-  const shaft = createStairShaft();
-  scene.add(shaft.group);
-  let shaftLevel: number | null = null;
+  // —— 连续楼梯井：按房间 id 复用，三层共用同一空间 ——
+  const shaftRoot = new THREE.Group();
+  scene.add(shaftRoot);
+  const shaftInstances = new Map<string, ReturnType<typeof createStairShaft>>();
+  let activeShaftIds = new Set<string>();
   let feetY = 0;
 
   let model: CrewModel | null = null;
@@ -971,22 +1001,19 @@ export function createThirdPersonStage(
     camera.lookAt(look);
 
     // 只看相机在哪一侧：在墙外就隐藏该墙，让第三人称镜头能看进房间。
-    // 楼梯井没有外墙，隐藏逻辑只对普通房间生效。
-    if (shaftLevel === null) {
-      for (const side of wallSides) {
-        const coord =
-          side.axis === 'x' ? camPos.x - roomCenter.x : camPos.z - roomCenter.z;
-        side.group.visible =
-          side.sign < 0 ? coord >= -ROOM / 2 + 0.02 : coord <= ROOM / 2 - 0.02;
-      }
+    for (const side of wallSides) {
+      const coord =
+        side.axis === 'x' ? camPos.x - roomCenter.x : camPos.z - roomCenter.z;
+      side.group.visible =
+        side.sign < 0 ? coord >= -ROOM / 2 + 0.02 : coord <= ROOM / 2 - 0.02;
     }
   }
 
   function sync(input: ThirdPersonSyncInput): void {
     const { room, actor, markers } = input;
     const dt = clamp(input.dt, 0, 0.1);
-    const groundY =
-      shaftLevel === null ? 0 : input.feetY ?? shaftLevel * SHAFT_LEVEL_H;
+    // 楼层细节与外壳在所属楼层高度；爬楼梯时用输入的脚底世界高度。
+    const groundY = input.feetY ?? floorY;
     feetY = groundY;
 
     // 地砖颜色：热、火、烟、水、蒸汽依次叠色。
@@ -1016,7 +1043,11 @@ export function createThirdPersonStage(
     smokeCapMesh.position.y = WALL_H - capHeight / 2;
     smokeCapMaterial.opacity = band.capOpacity;
     smokeBottom = band.bottom;
-    if (shaftLevel !== null) shaft.update(room.t, shaftLevel, smokeAvg);
+    if (floorPlan) {
+      for (const id of activeShaftIds) {
+        shaftInstances.get(id)?.update(room.t, floorPlan.floor, smokeAvg);
+      }
+    }
 
     // 火焰：按燃烧强度取前 8 格。
     const burning = room.cells
@@ -1121,7 +1152,7 @@ export function createThirdPersonStage(
         continue;
       }
       mesh.visible = true;
-      mesh.position.set(roomCenter.x + marker.x, groundY + 0.24, roomCenter.z + marker.z);
+      mesh.position.set(marker.x, 0.24, marker.z);
       mesh.rotation.z =
         marker.state === 'unconscious' || marker.state === 'dead' ? Math.PI / 2 : 0;
       (mesh.material as THREE.MeshStandardMaterial).color.setHex(MARKER_COLORS[marker.state]);
@@ -1142,13 +1173,15 @@ export function createThirdPersonStage(
     stairGroup.visible = next?.kind === 'stair';
   }
 
-  /** 进入/退出连续楼梯井；同层重复调用不重置。 */
-  function setShaft(level: number | null): void {
-    if (level === shaftLevel) return;
-    shaftLevel = level;
-    floorRoot.visible = level === null;
-    shaft.group.visible = level !== null;
-    if (level !== null) feetY = level * SHAFT_LEVEL_H;
+  /** 当前是否站在楼梯间（楼梯井代替房间细节）。 */
+  function inStairRoom(): boolean {
+    const room = floorPlan && currentRoomId ? floorPlan.byId[currentRoomId] : null;
+    if (room) return room.kind === 'stair';
+    return Boolean(currentRoomId?.startsWith('stair'));
+  }
+
+  function stairFloor(): number {
+    return floorPlan?.floor ?? 0;
   }
 
   function openExit(): void {
@@ -1161,12 +1194,12 @@ export function createThirdPersonStage(
   function anchorFor(kind: ExitKind): { x: number; z: number } {
     if (kind === 'window') return { x: 2.55, z: 0 };
     if (kind === 'stair') {
-      return shaftLevel === null
-        ? { x: -2.42, z: 0.5 }
-        : { x: SHAFT_ANCHOR_X, z: stairAnchorZ(shaftLevel) };
+      return inStairRoom()
+        ? { x: SHAFT_ANCHOR_X, z: stairAnchorZ(stairFloor()) }
+        : { x: -2.42, z: 0.5 };
     }
     // 楼梯井里没有西墙门：从本层平台东侧的门洞离开。
-    if (shaftLevel !== null) return { x: 2.35, z: 0 };
+    if (inStairRoom()) return { x: 2.35, z: 0 };
     return { x: -2.55, z: 0 };
   }
 
@@ -1181,18 +1214,18 @@ export function createThirdPersonStage(
       threshold = actor.x > 2.92 && Math.abs(actor.z) < 0.32;
     } else if (kind === 'stair') {
       // 楼梯井里由“上楼/下楼”提示触发攀爬，不再靠跨门槛自动进入。
-      threshold = shaftLevel === null && near && Math.abs(actor.z) < 0.85;
+      threshold = !inStairRoom() && near && Math.abs(actor.z) < 0.85;
     } else {
       threshold = actor.x < -2.92 && Math.abs(actor.z) < 0.32;
     }
     // 楼梯井的出口在东侧平台，必须按键确认，不靠跨门槛自动切换。
-    if (shaftLevel !== null && kind !== 'stair') threshold = false;
+    if (inStairRoom() && kind !== 'stair') threshold = false;
     return { kind, near, open, threshold };
   }
 
   /** 移动后把角色约束在墙体、家具与门洞之间，避免穿模和空气墙。 */
   function constrain(actor: { x: number; z: number }): void {
-    if (shaftLevel !== null) {
+    if (inStairRoom()) {
       // 楼梯井：限制在楼层内，楼梯井西侧只留南北休息平台可站。
       actor.x = clamp(actor.x, -2.75, 2.75);
       actor.z = clamp(actor.z, -2.95, 2.95);
@@ -1261,7 +1294,7 @@ export function createThirdPersonStage(
       eye,
       smokeBottom,
       props: visibleProps,
-      shaft: shaftLevel,
+      shaft: inStairRoom() ? stairFloor() : null,
       feetY,
       room: currentRoomId,
       center: { x: roomCenter.x, z: roomCenter.z },
@@ -1279,7 +1312,6 @@ export function createThirdPersonStage(
     openExit,
     constrain,
     setProps,
-    setShaft,
     setFloor,
     setRoom,
     setDoors,

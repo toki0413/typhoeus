@@ -53,15 +53,12 @@ function openPortAt(
   room: RoomPlan,
   side: DoorPort['side'],
   along: number,
-  isOpen: (linkId: string) => boolean,
-  plan: FloorPlan
+  isOpen: (linkId: string) => boolean
 ): DoorPort | null {
   for (const port of room.ports) {
     if (port.side !== side) continue;
     if (port.kind !== 'door') continue;
     if (!isOpen(port.linkId)) continue;
-    // 楼梯间只通过 E 切换场景进入，不走门洞。
-    if (plan.byId[port.to]?.kind === 'stair') continue;
     if (Math.abs(along - port.offset) <= GAP_PASS_HALF) return port;
   }
   return null;
@@ -79,10 +76,10 @@ export function constrainOnFloor(
   const room = plan.byId[fromRoomId] ?? plan.rooms[0];
   const local = toLocal(room, world);
 
-  const eastPort = openPortAt(room, 'east', local.z, isOpen, plan);
-  const westPort = openPortAt(room, 'west', local.z, isOpen, plan);
-  const northPort = openPortAt(room, 'north', local.x, isOpen, plan);
-  const southPort = openPortAt(room, 'south', local.x, isOpen, plan);
+  const eastPort = openPortAt(room, 'east', local.z, isOpen);
+  const westPort = openPortAt(room, 'west', local.z, isOpen);
+  const northPort = openPortAt(room, 'north', local.x, isOpen);
+  const southPort = openPortAt(room, 'south', local.x, isOpen);
 
   let x = clamp(
     local.x,
@@ -95,7 +92,10 @@ export function constrainOnFloor(
     northPort ? WALL_INNER + depth : WALL_INNER - radius
   );
 
-  if (room.kind === 'room') {
+  if (room.kind === 'stair') {
+    // 楼梯井西侧是踏步井口：只能按 E 上下楼，不能直接走进去。
+    if (x < -1.55 && Math.abs(z) < 2.4) x = -1.55;
+  } else if (room.kind === 'room') {
     for (let i = 0; i < 2; i++) {
       ({ x, z } = pushOutBox({ x, z }, SOFA, radius));
       ({ x, z } = pushOutCircle({ x, z }, DRUM, DRUM.r + radius));

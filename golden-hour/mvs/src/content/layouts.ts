@@ -162,19 +162,19 @@ const classic: LayoutDefinition = {
   build: () =>
     buildGraph({
       rooms: [
-        { id: 'entrance', floor: 0, x: -8, z: 8 },
-        { id: 'lobby-F0', floor: 0, x: -2, z: 8 },
+        { id: 'entrance', floor: 0, x: -2, z: 2 },
+        { id: 'lobby-F0', floor: 0, x: 4, z: 2 },
         { id: 'stair-F0', floor: 0, x: 4, z: 8 },
-        { id: 'stair-F1', floor: 1, x: -6, z: 0 },
+        { id: 'stair-F1', floor: 1, x: 4, z: 8 },
         // 同层公共走廊：楼梯口与各住户都开向这里。
-        { id: 'corridor-F1', floor: 1, x: 0, z: 0 },
-        { id: 'room-202-F1', floor: 1, x: 6, z: 0 },
-        { id: 'room-201-F1', floor: 1, x: 0, z: 6 },
-        { id: 'room-203-F1', floor: 1, x: 0, z: -6 },
-        { id: 'room-204-F1', floor: 1, x: 6, z: 6 },
-        { id: 'room-205-F1', floor: 1, x: 6, z: -6 },
-        { id: 'escape-F1', floor: 1, x: 12, z: 0 },
-        { id: 'roof', floor: 2, x: 12, z: 6 },
+        { id: 'corridor-F1', floor: 1, x: 4, z: 2 },
+        { id: 'room-202-F1', floor: 1, x: 10, z: 2 },
+        { id: 'room-201-F1', floor: 1, x: -2, z: 2 },
+        { id: 'room-203-F1', floor: 1, x: 4, z: -4 },
+        { id: 'room-204-F1', floor: 1, x: 10, z: 8 },
+        { id: 'room-205-F1', floor: 1, x: 10, z: -4 },
+        { id: 'escape-F1', floor: 1, x: 16, z: 2 },
+        { id: 'roof', floor: 2, x: 16, z: 8 },
       ],
       links: [
         { a: 'entrance', b: 'lobby-F0', kind: 'door', time: 2, risk: 0.02 },
@@ -234,17 +234,17 @@ const narrow: LayoutDefinition = {
   build: () =>
     buildGraph({
       rooms: [
-        { id: 'entrance', floor: 0, x: -8, z: 8 },
-        { id: 'hall-F0', floor: 0, x: -2, z: 8 },
+        { id: 'entrance', floor: 0, x: -2, z: 2 },
+        { id: 'hall-F0', floor: 0, x: 4, z: 2 },
         { id: 'stair-narrow-F0', floor: 0, x: 4, z: 8 },
-        { id: 'stair-narrow-F1', floor: 1, x: -6, z: 0 },
-        { id: 'corridor-F1', floor: 1, x: 0, z: 0 },
-        { id: 'room-202-F1', floor: 1, x: 6, z: 0 },
-        { id: 'room-201-F1', floor: 1, x: 0, z: 6 },
-        { id: 'room-203-F1', floor: 1, x: 0, z: -6 },
-        { id: 'room-204-F1', floor: 1, x: 6, z: 6 },
-        { id: 'room-205-F1', floor: 1, x: 6, z: -6 },
-        { id: 'escape-narrow-F1', floor: 1, x: 12, z: 0 },
+        { id: 'stair-narrow-F1', floor: 1, x: 4, z: 8 },
+        { id: 'corridor-F1', floor: 1, x: 4, z: 2 },
+        { id: 'room-202-F1', floor: 1, x: 10, z: 2 },
+        { id: 'room-201-F1', floor: 1, x: -2, z: 2 },
+        { id: 'room-203-F1', floor: 1, x: 4, z: -4 },
+        { id: 'room-204-F1', floor: 1, x: 10, z: 8 },
+        { id: 'room-205-F1', floor: 1, x: 10, z: -4 },
+        { id: 'escape-narrow-F1', floor: 1, x: 16, z: 2 },
       ],
       links: [
         { a: 'entrance', b: 'hall-F0', kind: 'door', time: 2, risk: 0.02 },
@@ -303,8 +303,8 @@ const courtyard: LayoutDefinition = {
   build: () =>
     buildGraph({
       rooms: [
-        { id: 'entrance', floor: 0, x: -8, z: 8 },
-        { id: 'courtyard', floor: 0, x: -2, z: 8 },
+        { id: 'entrance', floor: 0, x: 10, z: 2 },
+        { id: 'courtyard', floor: 0, x: 4, z: 2 },
         { id: 'stairA-F0', floor: 0, x: 4, z: 8 },
         { id: 'stairB-F0', floor: 0, x: -2, z: 2 },
         { id: 'stairA-F1', floor: 1, x: 4, z: 8 },
@@ -379,17 +379,17 @@ const duplex: LayoutDefinition = {
   build: () =>
     buildGraph({
       rooms: [
-        { id: 'entrance', floor: 0, x: -8, z: 8 },
+        { id: 'entrance', floor: 0, x: -2, z: 2 },
         { id: 'stair-F0', floor: 0, x: -2, z: 8 },
         { id: 'stair-F1', floor: 1, x: -2, z: 8 },
-        { id: 'corridor-F1', floor: 1, x: -2, z: 2 },
-        { id: 'room-202-F1', floor: 1, x: 4, z: 2 },
-        { id: 'garden-F1', floor: 1, x: -2, z: -4 },
-        { id: 'corridor-F2', floor: 2, x: -2, z: 2 },
-        { id: 'room-202-F2', floor: 2, x: -2, z: 8 },
-        { id: 'room-203-F2', floor: 2, x: -8, z: 2 },
-        { id: 'room-205-F2', floor: 2, x: -2, z: -4 },
-        { id: 'balcony-F2', floor: 2, x: 4, z: 8 },
+        { id: 'corridor-F1', floor: 1, x: 4, z: 8 },
+        { id: 'room-202-F1', floor: 1, x: 10, z: 8 },
+        { id: 'garden-F1', floor: 1, x: 4, z: 2 },
+        { id: 'corridor-F2', floor: 2, x: 4, z: 8 },
+        { id: 'room-202-F2', floor: 2, x: 10, z: 8 },
+        { id: 'room-203-F2', floor: 2, x: -2, z: 8 },
+        { id: 'room-205-F2', floor: 2, x: 4, z: 2 },
+        { id: 'balcony-F2', floor: 2, x: 10, z: 2 },
       ],
       links: [
         { a: 'entrance', b: 'stair-F0', kind: 'door', time: 2, risk: 0.02 },

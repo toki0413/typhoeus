@@ -46,6 +46,30 @@ describe('楼层平面推导', () => {
     );
   });
 
+  it('同一座楼梯在不同楼层保持同一平面位置', () => {
+    for (const layout of LAYOUTS) {
+      const graph = layout.build();
+      const groups = new Map<string, { x: number; z: number }[]>();
+      for (const node of Object.values(graph.rooms)) {
+        const match = node.id.match(/^(.*)-F\d+$/);
+        if (!match) continue;
+        const center = {
+          x: node.bounds.x + node.bounds.w / 2,
+          z: node.bounds.z + node.bounds.d / 2,
+        };
+        const list = groups.get(match[1]) ?? [];
+        list.push(center);
+        groups.set(match[1], list);
+      }
+      for (const [base, centers] of groups) {
+        for (const center of centers) {
+          expect(center.x, `${layout.id} ${base}`).toBeCloseTo(centers[0].x, 6);
+          expect(center.z, `${layout.id} ${base}`).toBeCloseTo(centers[0].z, 6);
+        }
+      }
+    }
+  });
+
   it('全局与局部坐标可以来回换算', () => {
     const graph = LAYOUTS[0].build();
     const plan = buildFloorPlan(graph, 1)!;
