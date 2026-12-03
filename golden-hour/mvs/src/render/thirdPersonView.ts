@@ -521,7 +521,7 @@ export function createThirdPersonStage(
       ids.add(room.id);
       let shaft = shaftInstances.get(room.id);
       if (!shaft) {
-        shaft = createStairShaft();
+        shaft = createStairShaft({ floor: room.floor, ports: room.ports });
         shaftRoot.add(shaft.group);
         shaftInstances.set(room.id, shaft);
       }
@@ -1045,7 +1045,10 @@ export function createThirdPersonStage(
     smokeBottom = band.bottom;
     if (floorPlan) {
       for (const id of activeShaftIds) {
-        shaftInstances.get(id)?.update(room.t, floorPlan.floor, smokeAvg);
+        const instance = shaftInstances.get(id);
+        if (!instance) continue;
+        instance.update(room.t, floorPlan.floor, smokeAvg);
+        instance.updateWalls(camPos.x, camPos.z);
       }
     }
 

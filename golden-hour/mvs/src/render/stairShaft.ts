@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { DoorPort, Side } from '../sim/spatial/floorLayout';
 
 /**
  * 连续楼梯井：三层（F0/F1/F2）叠在同一空间里，楼梯方向逐层交替。
@@ -37,6 +38,8 @@ export interface StairShaft {
   group: THREE.Group;
   /** time 用于呼吸灯；level 为当前楼层；smoke 为当前房间烟浓度 0..1。 */
   update(time: number, level: number, smoke: number): void;
+  /** 相机退到墙外时隐藏对应围护墙。 */
+  updateWalls(cameraX: number, cameraZ: number): void;
 }
 
 const HALF = 3.1;
@@ -44,8 +47,49 @@ const STRIP_MIN_X = -2.9;
 const STRIP_MAX_X = -1.7;
 const STAIR_WIDTH = STRIP_MAX_X - STRIP_MIN_X;
 const STAIR_CENTER_X = (STRIP_MIN_X + STRIP_MAX_X) / 2;
+const WALL_LENGTH = HALF * 2 + 0.2;
 
-export function createStairShaft(): StairShaft {
+interface SideSpec {
+  side: Side;
+  axis: 'x' | 'z';
+  sign: -1 | 1;
+}
+
+const SIDES: SideSpec[] = [
+  { side: 'east', axis: 'x', sign: 1 },
+  { side: 'west', axis: 'x', sign: -1 },
+  { side: 'north', axis: 'z', sign: 1 },
+  { side: 'south', axis: 'z', sign: -1 },
+];
+
+/** 楼层标识贴图：深色底 + 暖色 BIG 字。 */
+function signTexture(label: string): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  const canvas = document.createElement('canvas');
+  canvas.width = 192;
+  canvas.height = 120;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  ctx.fillStyle = '#0b0f13';
+  ctx.fillRect(0, 0, 192, 120);
+  ctx.strokeStyle = '#e5b567';
+  ctx.lineWidth = 6;
+  ctx.strokeRect(8, 8, 176, 104);
+  ctx.fillStyle = '#e5b567';
+  ctx.font = '700 66px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(label, 96, 64);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+
+export function createStairShaft(
+  options: { floor?: number; ports?: DoorPort[] } = {}
+): StairShaft {
+  const floor = options.floor ?? 0;
+  const ports = options.ports ?? [];
   const group = new THREE.Group();
   group.visible = false;
 
@@ -53,6 +97,11 @@ export function createStairShaft(): StairShaft {
     color: 0x3a4048,
     roughness: 0.92,
     metalness: 0.06,
+  });
+  const wallMaterial = new THREE.MeshStandardMaterial({
+    color: 0x2b323a,
+    roughness: 0.95,
+    metalness: 0.04,
   });
   const stepMaterial = new THREE.MeshStandardMaterial({
     color: 0x4a525b,
@@ -63,6 +112,13 @@ export function createStairShaft(): StairShaft {
     color: 0x9aa4ad,
     roughness: 0.38,
     metalness: 0.62,
+  });
+  const glass = new THREE.MeshStandardMaterial({
+    color: 0x8fb6cc,
+    roughness: 0.2,
+    metalness: 0.1,
+    transparent: true,
+    opacity: 0.28,
   });
   const edgeLight = new THREE.MeshStandardMaterial({
     color: 0xe5b567,
@@ -87,6 +143,103 @@ export function createStairShaft(): StairShaft {
     return mesh;
   };
 
+  // —— 围护墙：四面墙包围楼梯井，本层门洞处留缺口 ——
+  const wallGroups = {} as Record<Side, THREE.Group>;
+  for (const spec of SIDES) {
+    const sideGroup = new THREE.Group();
+    sideGroup.position.set(
+      spec.axis === 'x' ? spec.sign * (HALF - 0.1) : 0,
+      0,
+      spec.axis === 'z' ? spec.sign * (HALF - 0.1) : 0
+    );
+    group.add(sideGroup);
+    wallGroups[spec.side] = sideGroup;
+  }
+
+  const addWall = (
+    target: THREE.Group,
+    axis: 'x' | 'z',
+    from: number,
+    to: number,
+    y0: number,
+    y1: number
+  ): void => {
+    const len = to - from;
+    const height = y1 - y0;
+    if (len <= 0.001 || height <= 0.001) return;
+    const center = (from + to) / 2;
+    const mesh =
+      axis === 'x'
+        ? new THREE.Mesh(new THREE.BoxGeometry(0.14, height, len), wallMaterial)
+        : new THREE.Mesh(new THREE.BoxGeometry(len, height, 0.14), wallMaterial);
+    mesh.position.set(axis === 'x' ? 0 : center, (y0 + y1) / 2, axis === 'x' ? center : 0);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    target.add(mesh);
+  };
+
+  for (const spec of SIDES) {
+    const target = wallGroups[spec.side];
+    const sidePorts = ports.filter((port) => port.side === spec.side);
+    for (let level = 0; level < SHAFT_LEVELS; level++) {
+      const y0 = level * SHAFT_LEVEL_H;
+      const y1 = y0 + SHAFT_LEVEL_H;
+      const active = level === floor ? [...sidePorts].sort((a, b) => a.offset - b.offset) : [];
+      let cursor = -WALL_LENGTH / 2;
+      for (const port of active) {
+        const start = port.offset - port.width / 2;
+        const end = port.offset + port.width / 2;
+        if (start > cursor) addWall(target, spec.axis, cursor, start, y0, y1);
+        addWall(target, spec.axis, start, end, y0 + 2.05, y1);
+        if (port.kind === 'window') addWall(target, spec.axis, start, end, y0, y0 + 0.82);
+        cursor = end;
+
+        // 门框 / 窗框。
+        const frameHeight = port.kind === 'window' ? 1.2 : 2.05;
+        const frameY = port.kind === 'window' ? y0 + 0.82 : y0;
+        for (const edge of [start, end]) {
+          const post = new THREE.Mesh(new THREE.BoxGeometry(0.1, frameHeight, 0.1), metal);
+          post.position.set(
+            spec.axis === 'x' ? 0 : edge,
+            frameY + frameHeight / 2,
+            spec.axis === 'x' ? edge : 0
+          );
+          target.add(post);
+        }
+        if (port.kind === 'window') {
+          const pane =
+            spec.axis === 'x'
+              ? new THREE.Mesh(new THREE.BoxGeometry(0.05, 1.1, port.width * 0.92), glass)
+              : new THREE.Mesh(new THREE.BoxGeometry(port.width * 0.92, 1.1, 0.05), glass);
+          pane.position.set(
+            spec.axis === 'x' ? 0 : port.offset,
+            y0 + 1.42,
+            spec.axis === 'x' ? port.offset : 0
+          );
+          target.add(pane);
+        }
+      }
+      if (cursor < WALL_LENGTH / 2) addWall(target, spec.axis, cursor, WALL_LENGTH / 2, y0, y1);
+    }
+  }
+
+  // —— 楼层标识：东墙每层一块发光层牌 ——
+  for (let level = 0; level < SHAFT_LEVELS; level++) {
+    const texture = signTexture(`${level}F`);
+    if (!texture) continue;
+    const panel = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.98, 0.62),
+      new THREE.MeshBasicMaterial({ map: texture, transparent: true })
+    );
+    panel.position.set(-0.09, level * SHAFT_LEVEL_H + 1.95, 2.05);
+    panel.rotation.y = -Math.PI / 2;
+    wallGroups.east.add(panel);
+    // 层牌下方一条暖光，夜间也能辨认。
+    const strip = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.05, 0.9), edgeLight);
+    strip.position.set(-0.09, level * SHAFT_LEVEL_H + 1.58, 2.05);
+    wallGroups.east.add(strip);
+  }
+
   // 楼层板：西侧留出楼梯井，东侧整块，南北各留一个休息平台。
   for (let level = 0; level < SHAFT_LEVELS; level++) {
     const floorY = level * SHAFT_LEVEL_H;
@@ -108,11 +261,6 @@ export function createStairShaft(): StairShaft {
     }
     // 楼层边缘的暖色灯带，帮助判断高度。
     box(0.06, 0.03, HALF * 2 - 0.6, STRIP_MAX_X, floorY + 0.02, 0, edgeLight);
-    // 东侧通往本层楼面的门洞，玩家从这里离开楼梯井。
-    box(0.12, 2.1, 0.12, 2.98, floorY + 1.05, -0.7, metal);
-    box(0.12, 2.1, 0.12, 2.98, floorY + 1.05, 0.7, metal);
-    box(0.12, 0.12, 1.52, 2.98, floorY + 2.16, 0, metal);
-    box(0.06, 1.9, 1.2, 3.0, floorY + 0.95, 0, edgeLight);
   }
   // 顶层封板。
   box(HALF * 2, 0.2, HALF * 2, 0, SHAFT_LEVELS * SHAFT_LEVEL_H, 0, concrete);
@@ -171,7 +319,15 @@ export function createStairShaft(): StairShaft {
   // 四角立柱，给楼梯井一个轮廓。
   for (const sx of [-1, 1] as const) {
     for (const sz of [-1, 1] as const) {
-      box(0.22, SHAFT_LEVELS * SHAFT_LEVEL_H + 0.4, 0.22, sx * 3.0, (SHAFT_LEVELS * SHAFT_LEVEL_H) / 2, sz * 3.0, concrete);
+      box(
+        0.22,
+        SHAFT_LEVELS * SHAFT_LEVEL_H + 0.4,
+        0.22,
+        sx * 3.0,
+        (SHAFT_LEVELS * SHAFT_LEVEL_H) / 2,
+        sz * 3.0,
+        concrete
+      );
     }
   }
 
@@ -200,6 +356,15 @@ export function createStairShaft(): StairShaft {
       smokeMesh.position.y = (top + bottom) / 2;
       // 灯带随火场缓慢呼吸，提示这里仍在燃烧的楼体里。
       edgeLight.emissiveIntensity = 0.7 + 0.3 * Math.sin(time * 1.4);
+    },
+    updateWalls(cameraX, cameraZ) {
+      const localX = cameraX - group.position.x;
+      const localZ = cameraZ - group.position.z;
+      for (const spec of SIDES) {
+        const coord = spec.axis === 'x' ? localX : localZ;
+        wallGroups[spec.side].visible =
+          spec.sign < 0 ? coord >= -(HALF - 0.12) : coord <= HALF - 0.12;
+      }
     },
   };
 }
