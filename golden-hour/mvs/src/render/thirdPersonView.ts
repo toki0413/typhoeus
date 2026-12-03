@@ -5,6 +5,12 @@ import { STANCE_EYE, type Stance } from '../sim/spatial/actor';
 import { loadCrewModel, type CrewModel } from './glbCrew';
 import { constrainToRoom } from './roomCollision';
 import { smokeBand } from './smokeField';
+import {
+  createStairShaft,
+  SHAFT_ANCHOR_X,
+  SHAFT_LEVEL_H,
+  stairAnchorZ,
+} from './stairShaft';
 
 /**
  * 建筑页的第三人称 3D 视图：只渲染当前房间，消防员在房间内行走，
@@ -43,6 +49,8 @@ export interface ThirdPersonSyncInput {
   moving: { x: number; z: number } | null;
   /** 当前房间内的居民标记。 */
   markers?: ThirdPersonMarker[];
+  /** 楼梯井内的世界脚底高度（米）；普通房间忽略。 */
+  feetY?: number;
 }
 
 export type ExitKind = 'door' | 'stair' | 'window' | 'ladder' | 'breach';
@@ -91,6 +99,10 @@ export interface ThirdPersonDebug {
   smokeBottom: number;
   /** 当前房间可见的补给点数量，用于验证世界内道具已摆放。 */
   props: number;
+  /** 楼梯井楼层；普通房间为 null。 */
+  shaft: number | null;
+  /** 角色脚底世界高度（米）。 */
+  feetY: number;
 }
 
 export interface ThirdPersonStage {
@@ -110,6 +122,8 @@ export interface ThirdPersonStage {
   constrain(actor: { x: number; z: number }): void;
   /** 设置当前房间的补给点；同 id 重复设置不会重建几何。 */
   setProps(props: StageProp[]): void;
+  /** 进入/退出连续楼梯井；level 为当前楼层，null 表示普通房间。 */
+  setShaft(level: number | null): void;
   debug(): ThirdPersonDebug;
 }
 
@@ -219,6 +233,10 @@ export function createThirdPersonStage(
   rimLight.position.set(-5, 4, -4);
   scene.add(rimLight);
 
+  /** 普通房间的全部几何；进入楼梯井时整体隐藏。 */
+  const roomGroup = new THREE.Group();
+  scene.add(roomGroup);
+
   // —— 地面：按格着色的地砖 + 深色底板 ——
   const cols = 8;
   const rows = 8;
@@ -228,7 +246,7 @@ export function createThirdPersonStage(
   );
   baseSlab.position.y = -0.075;
   baseSlab.receiveShadow = true;
-  scene.add(baseSlab);
+  roomGroup.add(baseSlab);
 
   const tiles: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshStandardMaterial>[] = [];
   const tileGeometry = new THREE.PlaneGeometry(CELL_SIZE * 0.96, CELL_SIZE * 0.96);
@@ -247,7 +265,7 @@ export function createThirdPersonStage(
         (y + 0.5) * CELL_SIZE - ROOM / 2
       );
       tile.receiveShadow = true;
-      scene.add(tile);
+      roomGroup.add(tile);
       tiles.push(tile);
     }
   }
@@ -279,7 +297,7 @@ export function createThirdPersonStage(
   const wallSides: WallSide[] = [];
   const makeSide = (axis: 'x' | 'z', sign: -1 | 1): THREE.Group => {
     const group = new THREE.Group();
-    scene.add(group);
+    roomGroup.add(group);
     wallSides.push({ group, axis, sign });
     return group;
   };
@@ -349,7 +367,7 @@ export function createThirdPersonStage(
   sofa.position.set(1.65, 0.25, 0.4);
   sofa.castShadow = true;
   sofa.receiveShadow = true;
-  scene.add(sofa);
+  roomGroup.add(sofa);
 
   const drum = new THREE.Mesh(
     new THREE.CylinderGeometry(0.26, 0.26, 0.62, 14),
@@ -357,12 +375,12 @@ export function createThirdPersonStage(
   );
   drum.position.set(-1.45, 0.31, 1.05);
   drum.castShadow = true;
-  scene.add(drum);
+  roomGroup.add(drum);
 
   // —— 楼梯：只在出口是“上楼/下楼”时出现在西北角 ——
   const stairGroup = new THREE.Group();
   stairGroup.visible = false;
-  scene.add(stairGroup);
+  roomGroup.add(stairGroup);
   const stepMaterial = new THREE.MeshStandardMaterial({
     color: 0x3b434b,
     roughness: 0.82,
@@ -441,7 +459,7 @@ export function createThirdPersonStage(
       add(arm, 0xb3241f);
     }
     group.visible = false;
-    scene.add(group);
+    roomGroup.add(group);
     return { group, parts, colors };
   };
   propVisuals.extinguisher = buildProp('extinguisher');
@@ -481,7 +499,7 @@ export function createThirdPersonStage(
     new THREE.BoxGeometry(ROOM - 0.12, 1, ROOM - 0.12),
     smokeBandMaterial
   );
-  scene.add(smokeBandMesh);
+  roomGroup.add(smokeBandMesh);
   const smokeCapMaterial = new THREE.MeshBasicMaterial({
     color: 0xc2cad1,
     transparent: true,
@@ -493,7 +511,7 @@ export function createThirdPersonStage(
     new THREE.BoxGeometry(ROOM - 0.16, 1, ROOM - 0.16),
     smokeCapMaterial
   );
-  scene.add(smokeCapMesh);
+  roomGroup.add(smokeCapMesh);
 
   // —— 火焰：固定数量的加法混合精灵，按最旺的格子分配 ——
   const flameMap = flameTexture();
@@ -508,7 +526,7 @@ export function createThirdPersonStage(
     });
     const sprite = new THREE.Sprite(material);
     sprite.visible = false;
-    scene.add(sprite);
+    roomGroup.add(sprite);
     flames.push(sprite);
   }
 
@@ -516,7 +534,7 @@ export function createThirdPersonStage(
     new THREE.PointLight(0xff6a1a, 0, 7, 2),
     new THREE.PointLight(0xff8a2a, 0, 6, 2),
   ];
-  for (const light of fireLights) scene.add(light);
+  for (const light of fireLights) roomGroup.add(light);
 
   // —— 玩家：优先 GLB，失败或未加载完时用胶囊占位 ——
   const playerRoot = new THREE.Group();
@@ -573,9 +591,15 @@ export function createThirdPersonStage(
     const mesh = new THREE.Mesh(new THREE.CapsuleGeometry(0.2, 0.7, 6, 10), material);
     mesh.castShadow = true;
     mesh.visible = false;
-    scene.add(mesh);
+    roomGroup.add(mesh);
     return mesh;
   });
+
+  // —— 连续楼梯井：只在楼梯间显示，三层共用同一空间 ——
+  const shaft = createStairShaft();
+  scene.add(shaft.group);
+  let shaftLevel: number | null = null;
+  let feetY = 0;
 
   let model: CrewModel | null = null;
   let currentClip = '';
@@ -728,9 +752,10 @@ export function createThirdPersonStage(
     pz: number,
     dt: number,
     snap: boolean,
-    eye: number
+    eye: number,
+    baseY: number
   ): void {
-    const targetY = eye;
+    const targetY = baseY + eye;
     const cosPitch = Math.cos(pitch);
     const desired = new THREE.Vector3(
       px + Math.sin(yaw) * cosPitch * distance,
@@ -740,7 +765,7 @@ export function createThirdPersonStage(
     // 贴墙时把镜头抬高，避免钻进角色肩膀；退到墙外时由墙体隐藏解决遮挡。
     const horizontal = Math.hypot(desired.x - px, desired.z - pz);
     if (horizontal < 1.2) desired.y += (1.2 - horizontal) * 1.1;
-    desired.y = clamp(desired.y, 0.75, WALL_H + 2.6);
+    desired.y = clamp(desired.y, baseY + 0.75, baseY + WALL_H + 2.6);
 
     // 只平滑相机位置；视线每帧直接锁定角色当前位置。
     // 若连视线一起平滑，角色移动时会滞后于镜头，画面上就会偏离中心。
@@ -755,16 +780,22 @@ export function createThirdPersonStage(
     camera.lookAt(look);
 
     // 只看相机在哪一侧：在墙外就隐藏该墙，让第三人称镜头能看进房间。
-    for (const side of wallSides) {
-      const coord = side.axis === 'x' ? camPos.x : camPos.z;
-      side.group.visible =
-        side.sign < 0 ? coord >= -ROOM / 2 + 0.02 : coord <= ROOM / 2 - 0.02;
+    // 楼梯井没有外墙，隐藏逻辑只对普通房间生效。
+    if (shaftLevel === null) {
+      for (const side of wallSides) {
+        const coord = side.axis === 'x' ? camPos.x : camPos.z;
+        side.group.visible =
+          side.sign < 0 ? coord >= -ROOM / 2 + 0.02 : coord <= ROOM / 2 - 0.02;
+      }
     }
   }
 
   function sync(input: ThirdPersonSyncInput): void {
     const { room, actor, markers } = input;
     const dt = clamp(input.dt, 0, 0.1);
+    const groundY =
+      shaftLevel === null ? 0 : input.feetY ?? shaftLevel * SHAFT_LEVEL_H;
+    feetY = groundY;
 
     // 地砖颜色：热、火、烟、水、蒸汽依次叠色。
     for (let i = 0; i < tiles.length; i++) {
@@ -793,6 +824,7 @@ export function createThirdPersonStage(
     smokeCapMesh.position.y = WALL_H - capHeight / 2;
     smokeCapMaterial.opacity = band.capOpacity;
     smokeBottom = band.bottom;
+    if (shaftLevel !== null) shaft.update(room.t, shaftLevel, smokeAvg);
 
     // 火焰：按燃烧强度取前 8 格。
     const burning = room.cells
@@ -852,7 +884,7 @@ export function createThirdPersonStage(
       !Number.isFinite(lastActorX) || Math.hypot(px - lastActorX, pz - lastActorZ) > 2;
     lastActorX = px;
     lastActorZ = pz;
-    playerRoot.position.set(px, 0, pz);
+    playerRoot.position.set(px, groundY, pz);
     // 刚进入房间时朝向房内（+X），避免带着上一房间的朝向面对墙。
     if (snap) heading = Math.PI / 2;
     if (input.moving) {
@@ -891,13 +923,13 @@ export function createThirdPersonStage(
         continue;
       }
       mesh.visible = true;
-      mesh.position.set(marker.x, 0.24, marker.z);
+      mesh.position.set(marker.x, groundY + 0.24, marker.z);
       mesh.rotation.z =
         marker.state === 'unconscious' || marker.state === 'dead' ? Math.PI / 2 : 0;
       (mesh.material as THREE.MeshStandardMaterial).color.setHex(MARKER_COLORS[marker.state]);
     }
 
-    updateCamera(px, pz, dt, snap, eye);
+    updateCamera(px, pz, dt, snap, eye, groundY);
   }
 
   /** 设置当前房间的出口；同一 linkId 只重置一次门的状态。 */
@@ -912,6 +944,15 @@ export function createThirdPersonStage(
     stairGroup.visible = next?.kind === 'stair';
   }
 
+  /** 进入/退出连续楼梯井；同层重复调用不重置。 */
+  function setShaft(level: number | null): void {
+    if (level === shaftLevel) return;
+    shaftLevel = level;
+    roomGroup.visible = level === null;
+    shaft.group.visible = level !== null;
+    if (level !== null) feetY = level * SHAFT_LEVEL_H;
+  }
+
   function openExit(): void {
     if (!exitInfo) return;
     if (exitInfo.kind === 'door' || exitInfo.kind === 'ladder' || exitInfo.kind === 'breach') {
@@ -921,7 +962,13 @@ export function createThirdPersonStage(
 
   function anchorFor(kind: ExitKind): { x: number; z: number } {
     if (kind === 'window') return { x: 2.55, z: 0 };
-    if (kind === 'stair') return { x: -2.42, z: 0.5 };
+    if (kind === 'stair') {
+      return shaftLevel === null
+        ? { x: -2.42, z: 0.5 }
+        : { x: SHAFT_ANCHOR_X, z: stairAnchorZ(shaftLevel) };
+    }
+    // 楼梯井里没有西墙门：从本层平台东侧的门洞离开。
+    if (shaftLevel !== null) return { x: 2.35, z: 0 };
     return { x: -2.55, z: 0 };
   }
 
@@ -935,15 +982,25 @@ export function createThirdPersonStage(
     if (kind === 'window') {
       threshold = actor.x > 2.92 && Math.abs(actor.z) < 0.32;
     } else if (kind === 'stair') {
-      threshold = near && Math.abs(actor.z) < 0.85;
+      // 楼梯井里由“上楼/下楼”提示触发攀爬，不再靠跨门槛自动进入。
+      threshold = shaftLevel === null && near && Math.abs(actor.z) < 0.85;
     } else {
       threshold = actor.x < -2.92 && Math.abs(actor.z) < 0.32;
     }
+    // 楼梯井的出口在东侧平台，必须按键确认，不靠跨门槛自动切换。
+    if (shaftLevel !== null && kind !== 'stair') threshold = false;
     return { kind, near, open, threshold };
   }
 
   /** 移动后把角色约束在墙体、家具与门洞之间，避免穿模和空气墙。 */
   function constrain(actor: { x: number; z: number }): void {
+    if (shaftLevel !== null) {
+      // 楼梯井：限制在楼层内，楼梯井西侧只留南北休息平台可站。
+      actor.x = clamp(actor.x, -2.75, 2.75);
+      actor.z = clamp(actor.z, -2.95, 2.95);
+      if (actor.x < -1.55 && Math.abs(actor.z) < 2.4) actor.x = -1.55;
+      return;
+    }
     const result = constrainToRoom(actor, {
       doorOpen:
         doorOpen &&
@@ -979,7 +1036,7 @@ export function createThirdPersonStage(
     const height = canvas.clientHeight || window.innerHeight || 1;
     const projected = new THREE.Vector3(
       playerRoot.position.x,
-      eye,
+      feetY + eye,
       playerRoot.position.z
     ).project(camera);
     return {
@@ -1006,6 +1063,8 @@ export function createThirdPersonStage(
       eye,
       smokeBottom,
       props: visibleProps,
+      shaft: shaftLevel,
+      feetY,
     };
   }
 
@@ -1020,6 +1079,7 @@ export function createThirdPersonStage(
     openExit,
     constrain,
     setProps,
+    setShaft,
     debug,
   };
 }

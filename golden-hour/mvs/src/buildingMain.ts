@@ -70,6 +70,7 @@ import { createMovementInput } from './app/buildingInput';
 import { createBuildingAudio } from './audio/buildingAudio';
 import { STANCE_LABEL, nextStance } from './app/stance';
 import { nearestProp, roomProps, type RoomProp } from './app/roomProps';
+import { climbPose, SHAFT_ANCHOR_X, stairAnchorZ } from './render/stairShaft';
 import { DEFAULT_SETTINGS, loadSettings, saveSettings } from './app/prefs';
 import {
   bestStorageKey,
@@ -255,17 +256,42 @@ const toolUses: Record<string, number> = {};
 /** 本局已取用的房间补给点；一次性，换房间不重置。 */
 const usedProps = new Set<string>();
 
-/** 当前房间的补给点，叠加本局取用状态。 */
+/** 当前房间所在楼层；未知房间回落到 0 层。 */
+function roomFloor(id: string): number {
+  return def.building.rooms[id]?.floor ?? 0;
+}
+
+/** 楼梯井楼层；普通房间为 null。 */
+function shaftLevel(): number | null {
+  return stage3d && currentRoom.startsWith('stair') ? roomFloor(currentRoom) : null;
+}
+
+/** 当前房间的补给点，叠加本局取用状态；楼梯井里不摆补给。 */
 function currentProps(): RoomProp[] {
-  return roomProps(currentRoom);
+  return shaftLevel() === null ? roomProps(currentRoom) : [];
 }
 
 /** 角色脚边可用的补给点；已取用或距离过远返回 null。 */
 function nearestUsableProp(): RoomProp | null {
-  if (!stage3d || ended || quizOpen || fadeLock) return null;
+  if (!stage3d || ended || quizOpen || fadeLock || climb) return null;
   const prop = nearestProp(currentProps(), actor.x, actor.z);
   return prop && !usedProps.has(prop.id) ? prop : null;
 }
+
+/** 一段正在播放的楼梯攀爬；期间冻结手动移动，只推进动画与火场。 */
+interface StairClimb {
+  toRoom: string;
+  fromLevel: number;
+  toLevel: number;
+  t: number;
+  duration: number;
+  travelTime: number;
+  before: ReturnType<typeof sampleRoom>;
+  at: number;
+}
+let climb: StairClimb | null = null;
+/** 攀爬中的世界脚底高度，供 3D 相机跟随。 */
+let climbFeetY: number | null = null;
 /** 固定风向日程：按模拟时间触发，每条只生效一次。 */
 const WIND_SCHEDULE = [
   { at: 15, x: 1, y: 0, speed: 0.7 },
@@ -1046,7 +1072,7 @@ function exitVerb(kind: RoomLink['kind']): string {
 /** 根据角色与出口/补给点的位置显示/隐藏世界内交互提示。 */
 function updateInteract(): void {
   if (!stage3d) return;
-  const link = quizOpen || ended || fadeLock ? null : nextLink();
+  const link = quizOpen || ended || fadeLock || climb ? null : nextLink();
   stage3d.setExit(link ? { linkId: link.id, kind: link.kind } : null);
   if (!interactButton) return;
 
@@ -1077,7 +1103,7 @@ function updateInteract(): void {
 
 /** E 键 / 点击提示：先开门，再进入；楼梯与窗直接进入；脚边有补给时优先取用。 */
 function interact(): void {
-  if (!stage3d || ended || quizOpen || fadeLock) return;
+  if (!stage3d || ended || quizOpen || fadeLock || climb) return;
   const link = nextLink();
   if (link) {
     const state = stage3d.exitState(actor);
@@ -1089,7 +1115,8 @@ function interact(): void {
         updateInteract();
         return;
       }
-      takeLink(link);
+      if (link.kind === 'stair') beginStairClimb(link);
+      else takeLink(link);
       return;
     }
   }
@@ -1156,8 +1183,11 @@ function takeLink(link: RoomLink): void {
     currentRoom = travel.roomId;
     if (currentRoom === def.targetRoom) visitedTarget = true;
     syncPanelTab();
-    // 抵达目标区域或撤离入口时落在门侧，其余房间落在中央，避免卡进家具。
-    if (
+    // 楼梯间直接落在楼梯口；目标区域/撤离入口落在门侧，其余房间落在中央。
+    if (currentRoom.startsWith('stair')) {
+      actor.x = SHAFT_ANCHOR_X;
+      actor.z = stairAnchorZ(roomFloor(currentRoom));
+    } else if (
       currentRoom === targetRoom() ||
       (allZonesDone() && currentRoom === def.startRoom)
     ) {
@@ -1189,6 +1219,82 @@ function takeLink(link: RoomLink): void {
     updateHud();
     checkOutcome();
   });
+}
+
+/** 楼梯：不黑场，沿连续楼梯井真实上下移动，动画结束再交接房间状态。 */
+function beginStairClimb(link: RoomLink): void {
+  if (ended || fadeLock || climb) return;
+  const single: Route = {
+    steps: [link],
+    time: link.time,
+    risk: link.risk,
+    score: link.time + link.risk * 20,
+  };
+  // 先做一次通行校验，并结算这一段楼梯的体力与暴露。
+  const travel = travelRoute(def.building, single, actor, currentRoom);
+  if (!travel.ok) {
+    audio.cue('lock');
+    addLog('这条通道现在过不去，重新规划。', 'danger');
+    recalcRoutes();
+    return;
+  }
+  const fromLevel = roomFloor(currentRoom);
+  const toLevel = roomFloor(travel.roomId);
+  climb = {
+    toRoom: travel.roomId,
+    fromLevel,
+    toLevel,
+    t: 0,
+    duration: 1.9,
+    travelTime: travel.time,
+    before: sampleRoom(roomOf(targetRoom())),
+    at: roomOf(targetRoom()).t,
+  };
+  audio.cue('stair');
+  addLog(toLevel > fromLevel ? '沿楼梯上行…' : '沿楼梯下行…', 'info');
+  interactButton?.classList.remove('show');
+}
+
+/** 楼梯动画走完：切换房间并在新楼层落位，衔接同一座楼梯井。 */
+function finishClimb(): void {
+  const active = climb;
+  if (!active) return;
+  climb = null;
+  climbFeetY = null;
+
+  currentRoom = active.toRoom;
+  if (currentRoom === def.targetRoom) visitedTarget = true;
+  syncPanelTab();
+  // 落在本层楼梯口（与动画终点一致），不产生位置跳变。
+  actor.x = SHAFT_ANCHOR_X;
+  actor.z = stairAnchorZ(active.toLevel);
+
+  const ticks = Math.max(
+    0,
+    Math.round(active.travelTime / FIXED_DT) - Math.round(active.duration / FIXED_DT)
+  );
+  for (let i = 0; i < ticks; i++) advanceWorld(FIXED_DT);
+
+  actions.push({
+    id: 'travel-' + ++actionSeq,
+    at: active.at,
+    action: 'travel:' + (ROUTE_STEP_LABEL.stair ?? 'stair'),
+    roomId: targetRoom(),
+    before: active.before,
+    after: sampleRoom(roomOf(targetRoom())),
+  });
+
+  addLog(
+    currentRoom.startsWith('stair')
+      ? `沿楼梯到达 ${roomDisplayName(currentRoom)}；从平台东侧的门进入楼层`
+      : `沿楼梯到达 ${roomDisplayName(currentRoom)}`,
+    'ok'
+  );
+  recalcRoutes();
+  syncResidents();
+  refreshTools();
+  updateHud();
+  checkOutcome();
 }
 
 /** 黑场 200ms 后换房间，遮住单房间渲染的切换。 */
@@ -1513,6 +1619,8 @@ function restoreFromSave(save: GameSave): void {
   crowd = save.households ? null : save.crowd ?? null;
   director = save.director;
   currentRoom = save.currentRoom;
+  climb = null;
+  climbFeetY = null;
   // 存档没有记录“是否到过目标房间”；用位置与已救人数恢复完成状态。
   const rescuedSoFar = household
     ? householdSummary(household).rescued
@@ -1655,20 +1763,34 @@ function updateWorld(dt: number): void {
     lastMove = null;
     return;
   }
-  // 任意房间都能自由走动；跨房间走门/楼梯或点路线卡片。
-  const input = movement.vector();
-  lastMove = input ? worldMove(input) : null;
-  if (lastMove) {
-    // 3D 下放宽房间边界，交给房间碰撞处理门洞、家具与楼梯。
-    moveActor(actor, lastMove.x, lastMove.z, dt, undefined, stage3d ? -0.6 : undefined);
+
+  if (climb) {
+    // 楼梯动画期间锁住手动移动：角色沿楼梯井连续升降，相机跟随。
+    lastMove = null;
+    climb.t += dt;
+    const progress = Math.min(1, climb.t / climb.duration);
+    const pose = climbPose(climb.fromLevel, climb.toLevel, progress);
+    actor.x = pose.x;
+    actor.z = pose.z;
+    climbFeetY = pose.y;
+    if (progress >= 1) finishClimb();
+  } else {
+    // 任意房间都能自由走动；跨房间走门/楼梯或点路线卡片。
+    const input = movement.vector();
+    lastMove = input ? worldMove(input) : null;
+    if (lastMove) {
+      // 3D 下放宽房间边界，交给房间碰撞处理门洞、家具与楼梯。
+      moveActor(actor, lastMove.x, lastMove.z, dt, undefined, stage3d ? -0.6 : undefined);
+    }
+    stage3d?.constrain(actor);
   }
-  stage3d?.constrain(actor);
 
   const stepStart = perfMode ? performance.now() : 0;
   acc += dt;
   while (acc >= FIXED_DT) {
     advanceWorld(FIXED_DT);
-    stepActor(actor, roomOf(currentRoom), FIXED_DT, lastMove !== null);
+    // 楼梯段的暴露已由 travelRoute 结算，动画期间只推进火场时钟。
+    if (!climb) stepActor(actor, roomOf(currentRoom), FIXED_DT, lastMove !== null);
     acc -= FIXED_DT;
   }
   if (perfMode) perfStepMs += performance.now() - stepStart;
@@ -1695,6 +1817,7 @@ function renderWorld(dt: number): void {
     )
       .filter((marker) => marker.roomId === currentRoom)
       .map((marker) => ({ x: marker.x, z: marker.z, state: marker.state }));
+    stage3d.setShaft(shaftLevel());
     stage3d.setProps(
       currentProps().map((prop) => ({ ...prop, used: usedProps.has(prop.id) }))
     );
@@ -1704,12 +1827,13 @@ function renderWorld(dt: number): void {
       dt,
       moving: lastMove,
       markers,
+      feetY: climbFeetY ?? undefined,
     });
     stage3d.render();
     updateInteract();
     // 跨过打开的门/窗后自动进入下一房间；楼梯保留按键确认。
     const exit = stage3d.exitState(actor);
-    if (exit.kind && exit.kind !== 'stair' && exit.open && exit.threshold) {
+    if (!climb && exit.kind && exit.kind !== 'stair' && exit.open && exit.threshold) {
       const link = nextLink();
       if (link) takeLink(link);
     }
