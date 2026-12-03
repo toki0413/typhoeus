@@ -60,6 +60,7 @@ import {
   zoneEnterLine,
 } from './content/narrative';
 import { findRoutes, type Route } from './sim/nav/graph';
+import type { RoomLink } from './sim/spatial/rooms';
 import { travelRoute } from './sim/nav/travel';
 import { createBuildingView } from './render/buildingView';
 import { createThirdPersonStage, type ThirdPersonStage } from './render/thirdPersonView';
@@ -368,6 +369,7 @@ const movement = createMovementInput(window, document, (key) => {
   if (key === '2') takeRoute(1);
   if (key === '3') takeRoute(2);
   if (key === 'r') recalcRoutes();
+  if (key === 'e') interact();
 });
 
 function addLog(text: string, kind: 'info' | 'ok' | 'danger' = 'info'): void {
@@ -717,11 +719,11 @@ function renderRoutes(): void {
     out.routes.innerHTML = '<p class="hint">没有可行路线，先休息恢复体力。</p>';
     return;
   }
-  // 手机首屏先告诉玩家：角色就在房间里，可直接走动；跨房间用路线卡片。
+  // 手机首屏先告诉玩家：角色就在房间里，可直接走动；跨房间用门/楼梯或路线卡片。
   const touch = window.matchMedia('(pointer: coarse)').matches;
   const hint = touch
-    ? '角色就在当前房间，方向键可自由走动；点下面的路线卡片进入目标房间。'
-    : '角色就在当前房间，WASD/方向键可自由走动；按 1/2/3 或点路线卡片进入目标房间。';
+    ? '角色就在当前房间，方向键可自由走动；靠近门口点提示开门，逐间通过，也可直接点路线卡片快速前往。'
+    : '角色就在当前房间，WASD/方向键可自由走动；走到门口按 E 开门，逐间通过，也可按 1/2/3 快速前往。';
   out.routes.innerHTML =
     `<p class="hint">${hint}</p>` +
     routes
@@ -984,6 +986,149 @@ function takeRoute(index: number): void {
   updateHud();
   checkOutcome();
 }
+
+const interactButton = document.getElementById('interact') as HTMLButtonElement | null;
+const interactLabel = document.getElementById('interact-label');
+const sceneFade = document.getElementById('scene-fade');
+/** 黑场期间锁住移动与交互，避免转场中被重复触发。 */
+let fadeLock = false;
+
+/** 当前房间通往目标的下一条通道；没有路线时返回 null。 */
+function nextLink(): RoomLink | null {
+  if (ended || currentRoom === targetRoom()) return null;
+  return routes[0]?.steps[0] ?? null;
+}
+
+/** 出口类型对应的动作词。 */
+function exitVerb(kind: RoomLink['kind']): string {
+  if (kind === 'stair') return '上楼';
+  if (kind === 'window') return '翻窗';
+  if (kind === 'ladder') return '攀爬';
+  if (kind === 'breach') return '破拆进入';
+  return '开门';
+}
+
+/** 根据角色与出口的位置显示/隐藏世界内交互提示。 */
+function updateInteract(): void {
+  if (!stage3d) return;
+  const link = quizOpen || ended || fadeLock ? null : nextLink();
+  stage3d.setExit(link ? { linkId: link.id, kind: link.kind } : null);
+  if (!link || !interactButton) {
+    interactButton?.classList.remove('show');
+    return;
+  }
+
+  const state = stage3d.exitState(actor);
+  if (!state.near) {
+    interactButton.classList.remove('show');
+    return;
+  }
+
+  const nextRoom = link.a === currentRoom ? link.b : link.a;
+  const target = roomDisplayName(nextRoom);
+  let label: string;
+  if (link.kind === 'door') label = state.open ? `进入 · ${target}` : `开门 · ${target}`;
+  else if (link.kind === 'stair') label = `上楼 · ${target}`;
+  else label = `${exitVerb(link.kind)} · ${target}`;
+
+  if (interactLabel && interactLabel.textContent !== label) interactLabel.textContent = label;
+  interactButton.setAttribute('aria-label', label);
+  interactButton.classList.add('show');
+}
+
+/** E 键 / 点击提示：先开门，再进入；楼梯与窗直接进入。 */
+function interact(): void {
+  if (!stage3d || ended || quizOpen || fadeLock) return;
+  const link = nextLink();
+  if (!link) return;
+  const state = stage3d.exitState(actor);
+  if (!state.near) return;
+  if (!state.open) {
+    stage3d.openExit();
+    addLog('门已打开。', 'ok');
+    updateInteract();
+    return;
+  }
+  takeLink(link);
+}
+
+/** 通过一条通道进入相邻房间；与整条路线快进共用同一套暴露与时间推进。 */
+function takeLink(link: RoomLink): void {
+  if (ended || fadeLock) return;
+  const single: Route = {
+    steps: [link],
+    time: link.time,
+    risk: link.risk,
+    score: link.time + link.risk * 20,
+  };
+  const travel = travelRoute(def.building, single, actor, currentRoom);
+  if (!travel.ok) {
+    addLog('这条通道现在过不去，重新规划。', 'danger');
+    recalcRoutes();
+    return;
+  }
+
+  const before = sampleRoom(roomOf(targetRoom()));
+  const at = roomOf(targetRoom()).t;
+  const stepLabel = ROUTE_STEP_LABEL[link.kind] ?? link.kind;
+
+  beginFade(() => {
+    currentRoom = travel.roomId;
+    if (currentRoom === def.targetRoom) visitedTarget = true;
+    syncPanelTab();
+    // 抵达目标区域或撤离入口时落在门侧，其余房间落在中央，避免卡进家具。
+    if (
+      currentRoom === targetRoom() ||
+      (allZonesDone() && currentRoom === def.startRoom)
+    ) {
+      actor.x = -2.4;
+      actor.z = 0;
+    } else {
+      actor.x = 0;
+      actor.z = 0;
+    }
+
+    const ticks = Math.max(1, Math.round(travel.time / FIXED_DT));
+    for (let i = 0; i < ticks; i++) {
+      advanceWorld(FIXED_DT);
+    }
+
+    actions.push({
+      id: 'travel-' + ++actionSeq,
+      at,
+      action: 'travel:' + stepLabel,
+      roomId: targetRoom(),
+      before,
+      after: sampleRoom(roomOf(targetRoom())),
+    });
+
+    addLog(`通过 ${stepLabel}，到达 ${roomDisplayName(currentRoom)}`, 'ok');
+    recalcRoutes();
+    syncResidents();
+    refreshTools();
+    updateHud();
+    checkOutcome();
+  });
+}
+
+/** 黑场 200ms 后换房间，遮住单房间渲染的切换。 */
+function beginFade(swap: () => void): void {
+  if (!sceneFade) {
+    swap();
+    return;
+  }
+  fadeLock = true;
+  interactButton?.classList.remove('show');
+  sceneFade.classList.add('show');
+  window.setTimeout(() => {
+    swap();
+    sceneFade.classList.remove('show');
+    fadeLock = false;
+    lastMove = null;
+  }, 200);
+}
+
+interactButton?.addEventListener('click', interact);
 
 function handleRescue(id: string, verb: RescueVerb): void {
   if (ended) return;
@@ -1385,15 +1530,19 @@ function worldMove(input: { x: number; z: number }): { x: number; z: number } {
 
 /** 可变步长更新：移动输入、固定步推进与结算判定。 */
 function updateWorld(dt: number): void {
-  // 课前测未关闭时冻结模拟，避免答题期间烟火继续消耗局面。
-  if (ended || quizOpen) {
+  // 课前测/转场时冻结移动与模拟，避免答题或黑场期间继续消耗局面。
+  if (ended || quizOpen || fadeLock) {
     lastMove = null;
     return;
   }
-  // 任意房间都能自由走动；跨房间仍用右侧路线卡片。
+  // 任意房间都能自由走动；跨房间走门/楼梯或点路线卡片。
   const input = movement.vector();
   lastMove = input ? worldMove(input) : null;
-  if (lastMove) moveActor(actor, lastMove.x, lastMove.z, dt);
+  if (lastMove) {
+    // 3D 下放宽房间边界，交给房间碰撞处理门洞、家具与楼梯。
+    moveActor(actor, lastMove.x, lastMove.z, dt, undefined, stage3d ? -0.6 : undefined);
+  }
+  stage3d?.constrain(actor);
 
   const stepStart = perfMode ? performance.now() : 0;
   acc += dt;
@@ -1426,6 +1575,13 @@ function renderWorld(dt: number): void {
       markers,
     });
     stage3d.render();
+    updateInteract();
+    // 跨过打开的门/窗后自动进入下一房间；楼梯保留按键确认。
+    const exit = stage3d.exitState(actor);
+    if (exit.kind && exit.kind !== 'stair' && exit.open && exit.threshold) {
+      const link = nextLink();
+      if (link) takeLink(link);
+    }
   } else {
     const snap = snapshotScenario(def, currentRoom, actor);
     // 多区域合并所有区域的标记；单区域保持原来的唯一人群。

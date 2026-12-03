@@ -258,9 +258,58 @@ try {
       // 桌面用键盘移动，不显示触屏方向键，避免遮挡画面。
       check(profile.name, '桌面方向键隐藏（键盘操作）', !layout.padVisible);
     }
+
+    // 门口交互：先开门，再进入相邻房间。触屏点提示，桌面点按钮或按 E。
+    await page
+      .waitForFunction(
+        () => document.getElementById('interact')?.classList.contains('show'),
+        { timeout: 15000 }
+      )
+      .catch(() => undefined);
+    const prompt = await page.evaluate(() => {
+      const button = document.getElementById('interact');
+      return {
+        visible: Boolean(button && button.classList.contains('show')),
+        label: document.getElementById('interact-label')?.textContent ?? '',
+      };
+    });
+    check(
+      profile.name,
+      '门口出现开门提示',
+      prompt.visible && prompt.label.includes('开门'),
+      prompt.label
+    );
+
     await page.screenshot({ path: join(artifacts, `device-${profile.name}-entry.png`) });
 
+    if (prompt.visible) {
+      if (profile.hasTouch) await page.tap('#interact');
+      else await page.click('#interact');
+      const opened = await page
+        .waitForFunction(
+          () => (document.getElementById('interact-label')?.textContent ?? '').includes('进入'),
+          { timeout: 8000 }
+        )
+        .then(() => true)
+        .catch(() => false);
+      check(profile.name, '开门后提示切换为进入', opened);
+
+      if (opened) {
+        if (profile.hasTouch) await page.tap('#interact');
+        else await page.click('#interact');
+        const entered = await page
+          .waitForFunction(
+            () => (document.getElementById('hud-room')?.textContent ?? '').includes('门厅'),
+            { timeout: 20000 }
+          )
+          .then(() => true)
+          .catch(() => false);
+        check(profile.name, '从门口进入门厅', entered);
+      }
+    }
+
     // 完成一次救援，验证触控/鼠标交互链路。
+    await page.waitForSelector('#routes button', { timeout: 20000 });
     const firstRoute = await page.$('#routes button');
     if (!firstRoute) throw new Error('没有可选路线');
     if (profile.hasTouch) await firstRoute.tap();

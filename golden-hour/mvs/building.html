@@ -1377,6 +1377,57 @@
           transition: none;
         }
       }
+      /* 世界内交互提示与房间转场黑场 */
+      #interact {
+        position: fixed;
+        left: 50%;
+        bottom: 96px;
+        transform: translateX(-50%);
+        z-index: 7;
+        display: none;
+        align-items: center;
+        gap: 8px;
+        padding: 8px 14px;
+        border: 1px solid rgba(229, 181, 103, 0.55);
+        border-radius: 999px;
+        background: rgba(13, 17, 22, 0.94);
+        color: var(--accent);
+        font: 600 13px/1 var(--sans);
+        cursor: pointer;
+        box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+      }
+      #interact.show {
+        display: inline-flex;
+      }
+      #interact kbd {
+        padding: 2px 6px;
+        border: 1px solid rgba(255, 255, 255, 0.18);
+        border-radius: 5px;
+        background: rgba(255, 255, 255, 0.06);
+        color: var(--ink);
+        font: 600 11px/1 var(--mono);
+      }
+      #scene-fade {
+        position: fixed;
+        inset: 0;
+        z-index: 8;
+        background: #05070a;
+        opacity: 0;
+        pointer-events: none;
+        transition: opacity 0.18s ease;
+      }
+      #scene-fade.show {
+        opacity: 1;
+        pointer-events: auto;
+      }
+      @media (max-width: 640px) {
+        #interact {
+          left: 12px;
+          transform: none;
+          bottom: calc(42vh + 16px);
+          font-size: 12px;
+        }
+      }
     </style>
   </head>
   <body>
@@ -1433,7 +1484,7 @@
       <section class="tab-panel" data-panel="routes">
         <h2>可选路线</h2>
         <div id="routes"></div>
-        <p class="flow-help">行动顺序：点路线进入房间 → 方向键走动搜索 → 牵/背 → 门口确认</p>
+        <p class="flow-help">行动顺序：走到门口按 E 开门/上楼 → 进入房间 → 牵/背 → 门口确认</p>
       </section>
       <section class="tab-panel" data-panel="objectives" hidden>
         <h2>任务目标</h2>
@@ -1465,6 +1516,11 @@
       <button data-move="down" aria-label="向下移动">▼</button>
       <button data-move="right" aria-label="向右移动">▶</button>
     </section>
+
+    <button id="interact" type="button" aria-label="交互">
+      <kbd>E</kbd><span id="interact-label">开门</span>
+    </button>
+    <div id="scene-fade" aria-hidden="true"></div>
 
     <section class="panel" id="hint" hidden>
       <div><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> 选择路线 · <kbd>R</kbd> 重算 · 点击居民牵出/背出</div>

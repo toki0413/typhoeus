@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { CELL_SIZE, clamp01, type RoomState } from '../sim/spatial/fields';
 import { ROOM_SIZE_M } from '../sim/spatial/coords';
 import { loadCrewModel, type CrewModel } from './glbCrew';
+import { constrainToRoom } from './roomCollision';
 
 /**
  * 建筑页的第三人称 3D 视图：只渲染当前房间，消防员在房间内行走，
@@ -42,6 +43,24 @@ export interface ThirdPersonSyncInput {
   markers?: ThirdPersonMarker[];
 }
 
+export type ExitKind = 'door' | 'stair' | 'window' | 'ladder' | 'breach';
+
+/** 当前房间通往下一房间的出口；由路线第一步决定。 */
+export interface ExitInfo {
+  linkId: string;
+  kind: ExitKind;
+}
+
+export interface ExitState {
+  kind: ExitKind | null;
+  /** 角色是否站在出口附近，可显示交互提示。 */
+  near: boolean;
+  /** 门是否已打开（楼梯/窗/破拆视为已开）。 */
+  open: boolean;
+  /** 是否已跨过门槛或站上楼梯口，可进入下一房间。 */
+  threshold: boolean;
+}
+
 export interface ThirdPersonDebug {
   mode: '3d';
   glb: boolean;
@@ -61,6 +80,14 @@ export interface ThirdPersonStage {
   dispose(): void;
   /** 相机水平朝向（弧度）。移动输入据此旋转到世界方向。 */
   cameraYaw(): number;
+  /** 设置当前房间的出口；同一 linkId 重复设置不会重置门的状态。 */
+  setExit(exit: ExitInfo | null): void;
+  /** 角色与出口的相对状态。 */
+  exitState(actor: ThirdPersonActor): ExitState;
+  /** 打开门（楼梯/窗/破拆无需调用）。 */
+  openExit(): void;
+  /** 移动后约束角色：墙体、门洞、家具与楼梯碰撞。 */
+  constrain(actor: { x: number; z: number }): void;
   debug(): ThirdPersonDebug;
 }
 
@@ -310,6 +337,35 @@ export function createThirdPersonStage(
   drum.castShadow = true;
   scene.add(drum);
 
+  // —— 楼梯：只在出口是“上楼/下楼”时出现在西北角 ——
+  const stairGroup = new THREE.Group();
+  stairGroup.visible = false;
+  scene.add(stairGroup);
+  const stepMaterial = new THREE.MeshStandardMaterial({
+    color: 0x3b434b,
+    roughness: 0.82,
+    metalness: 0.22,
+  });
+  const stepEdge = new THREE.MeshStandardMaterial({
+    color: 0xe5b567,
+    emissive: 0x3a2a10,
+    roughness: 0.45,
+  });
+  for (let i = 0; i < 5; i++) {
+    const step = new THREE.Mesh(new THREE.BoxGeometry(1.0, 0.16, 0.34), stepMaterial);
+    step.position.set(-2.45, 0.08 + i * 0.16, 1.02 + i * 0.32);
+    step.castShadow = true;
+    step.receiveShadow = true;
+    stairGroup.add(step);
+    const edge = new THREE.Mesh(new THREE.BoxGeometry(1.0, 0.02, 0.05), stepEdge);
+    edge.position.set(-2.45, 0.165 + i * 0.16, 0.86 + i * 0.32);
+    stairGroup.add(edge);
+  }
+  const landing = new THREE.Mesh(new THREE.BoxGeometry(1.0, 0.16, 0.5), stepMaterial);
+  landing.position.set(-2.45, 0.88, 2.6);
+  landing.castShadow = true;
+  stairGroup.add(landing);
+
   // —— 烟层：从房内看到的半透明体积 ——
   const smokeMaterial = new THREE.MeshBasicMaterial({
     color: 0xa9b4bf,
@@ -408,6 +464,8 @@ export function createThirdPersonStage(
   let disposed = false;
   let heading = Math.PI / 2;
   let walkPhase = 0;
+  let exitInfo: ExitInfo | null = null;
+  let doorOpen = false;
 
   function playClip(name: string): void {
     if (!model || currentClip === name) return;
@@ -645,8 +703,14 @@ export function createThirdPersonStage(
       light.intensity = clamp01(entry.cell.fire) * 3.2;
     }
 
-    doorPivot.rotation.y = room.openings.door.open || room.openings.door.broken ? -1.35 : 0;
-    windowPane.visible = !room.openings.window.open && !room.openings.window.broken;
+    const doorTarget =
+      doorOpen || room.openings.door.open || room.openings.door.broken ? -1.35 : 0;
+    doorPivot.rotation.y +=
+      (doorTarget - doorPivot.rotation.y) * (1 - Math.exp(-12 * dt));
+    windowPane.visible =
+      exitInfo?.kind !== 'window' &&
+      !room.openings.window.open &&
+      !room.openings.window.broken;
 
     // 玩家位置与朝向；跨房间传送时直接吸附镜头。
     const px = actor.x;
@@ -691,6 +755,63 @@ export function createThirdPersonStage(
     }
 
     updateCamera(px, pz, dt, snap);
+  }
+
+  /** 设置当前房间的出口；同一 linkId 只重置一次门的状态。 */
+  function setExit(next: ExitInfo | null): void {
+    if (!next && !exitInfo) return;
+    if (next && exitInfo && next.linkId === exitInfo.linkId && next.kind === exitInfo.kind) {
+      return;
+    }
+    exitInfo = next;
+    // 楼梯/窗/破拆不经过西门；消防梯与破拆把西门视为已开。
+    doorOpen = next ? next.kind === 'ladder' || next.kind === 'breach' : false;
+    stairGroup.visible = next?.kind === 'stair';
+  }
+
+  function openExit(): void {
+    if (!exitInfo) return;
+    if (exitInfo.kind === 'door' || exitInfo.kind === 'ladder' || exitInfo.kind === 'breach') {
+      doorOpen = true;
+    }
+  }
+
+  function anchorFor(kind: ExitKind): { x: number; z: number } {
+    if (kind === 'window') return { x: 2.55, z: 0 };
+    if (kind === 'stair') return { x: -2.42, z: 0.5 };
+    return { x: -2.55, z: 0 };
+  }
+
+  function exitState(actor: ThirdPersonActor): ExitState {
+    const kind = exitInfo?.kind ?? null;
+    if (!kind) return { kind: null, near: false, open: false, threshold: false };
+    const anchor = anchorFor(kind);
+    const near = Math.hypot(actor.x - anchor.x, actor.z - anchor.z) < 1.15;
+    const open = kind !== 'door' || doorOpen;
+    let threshold = false;
+    if (kind === 'window') {
+      threshold = actor.x > 2.92 && Math.abs(actor.z) < 0.32;
+    } else if (kind === 'stair') {
+      threshold = near && Math.abs(actor.z) < 0.85;
+    } else {
+      threshold = actor.x < -2.92 && Math.abs(actor.z) < 0.32;
+    }
+    return { kind, near, open, threshold };
+  }
+
+  /** 移动后把角色约束在墙体、家具与门洞之间，避免穿模和空气墙。 */
+  function constrain(actor: { x: number; z: number }): void {
+    const result = constrainToRoom(actor, {
+      doorOpen:
+        doorOpen &&
+        (exitInfo?.kind === 'door' ||
+          exitInfo?.kind === 'ladder' ||
+          exitInfo?.kind === 'breach'),
+      windowOpen: exitInfo?.kind === 'window',
+      stairs: exitInfo?.kind === 'stair',
+    });
+    actor.x = result.x;
+    actor.z = result.z;
   }
 
   function render(): void {
@@ -747,6 +868,10 @@ export function createThirdPersonStage(
     resize,
     dispose,
     cameraYaw: () => yaw,
+    setExit,
+    exitState,
+    openExit,
+    constrain,
     debug,
   };
 }

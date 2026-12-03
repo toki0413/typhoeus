@@ -103,7 +103,8 @@ export function moveActor(
   dx: number,
   dz: number,
   dt: number,
-  speedBase = 1.6
+  speedBase = 1.6,
+  roomMargin?: number
 ): void {
   if (actor.downed) return;
   if (!Number.isFinite(dx) || !Number.isFinite(dz) || !Number.isFinite(dt)) return;
@@ -115,7 +116,8 @@ export function moveActor(
   const speed = speedBase * STANCE[actor.stance].move * loadPenalty * staminaPenalty;
   const next = clampToRoom(
     actor.x + (dx / len) * speed * dt,
-    actor.z + (dz / len) * speed * dt
+    actor.z + (dz / len) * speed * dt,
+    roomMargin
   );
   actor.x = next.x;
   actor.z = next.z;
