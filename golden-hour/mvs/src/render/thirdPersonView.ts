@@ -505,6 +505,7 @@ export function createThirdPersonStage(
 
   let floorPlan: FloorPlan | null = null;
   let currentRoomId: string | null = null;
+  let openDoorIds: string[] = [];
   const roomCenter = { x: 0, z: 0 };
   let floorY = 0;
 
@@ -525,6 +526,7 @@ export function createThirdPersonStage(
         shaftRoot.add(shaft.group);
         shaftInstances.set(room.id, shaft);
       }
+      shaft.setDoors(openDoorIds);
       shaft.group.position.set(room.center.x, 0, room.center.z);
       shaft.group.visible = true;
     }
@@ -573,10 +575,12 @@ export function createThirdPersonStage(
   }
 
   function setDoors(openIds: string[]): void {
+    openDoorIds = [...openIds];
     const open = new Set(openIds);
     for (const visual of doorVisuals) {
       visual.target = visual.kind === 'door' && open.has(visual.linkId) ? 1 : 0;
     }
+    for (const shaft of shaftInstances.values()) shaft.setDoors(openDoorIds);
   }
 
   // —— 家具：沙发（A 类）与油桶（B 类）只是现场陈设 ——

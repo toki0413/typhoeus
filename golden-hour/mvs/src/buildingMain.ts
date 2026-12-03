@@ -293,6 +293,8 @@ let floorPlan: FloorPlan | null = null;
 let floorKey = '';
 /** 已打开的门 link id。 */
 const openedLinks = new Set<string>();
+/** 刚刚穿过的门：进门后不再立刻提示“回去”，直到走向别的门。 */
+let lastDoorLinkId: string | null = null;
 
 function roomLinkById(id: string): RoomLink | null {
   return def.building.links.find((link) => link.id === id) ?? null;
@@ -310,7 +312,7 @@ function ensureFloorPlan(): void {
   stage3d.setDoors([...openedLinks]);
 }
 
-/** 门边最近的走廊/住户门或窗；超出 1m 返回 null。 */
+/** 门边最近的走廊/住户门或窗；优先路线下一段，并跳过刚穿过的门。 */
 function nearestPort(kinds: Array<'door' | 'window'>): {
   port: DoorPort;
   room: RoomPlan;
@@ -318,18 +320,35 @@ function nearestPort(kinds: Array<'door' | 'window'>): {
   if (!stage3d || !floorPlan || ended || quizOpen || fadeLock || climb) return null;
   const room = floorPlan.byId[currentRoom];
   if (!room) return null;
+  // 走远后解除“刚穿过的门”的抑制，允许原路返回。
+  if (lastDoorLinkId) {
+    const lastPort = room.ports.find((port) => port.linkId === lastDoorLinkId);
+    if (!lastPort) {
+      lastDoorLinkId = null;
+    } else {
+      const point = entryPoint(room, lastPort, 0.7);
+      if (Math.hypot(actor.x - point.x, actor.z - point.z) > 1.8) lastDoorLinkId = null;
+    }
+  }
+  const routeId = nextLink()?.id ?? null;
   let best: { port: DoorPort; room: RoomPlan } | null = null;
   let bestDistance = 1;
+  let fallback: { port: DoorPort; room: RoomPlan } | null = null;
+  let fallbackDistance = 1;
   for (const port of room.ports) {
     if (!kinds.includes(port.kind as 'door' | 'window')) continue;
     const local = entryPoint(room, port, 0.7);
     const distance = Math.hypot(actor.x - local.x, actor.z - local.z);
-    if (distance < bestDistance) {
-      bestDistance = distance;
+    if (distance >= bestDistance) continue;
+    if (routeId && port.linkId === routeId) {
       best = { port, room };
+      bestDistance = distance;
+    } else if (port.linkId !== lastDoorLinkId && distance < fallbackDistance) {
+      fallback = { port, room };
+      fallbackDistance = distance;
     }
   }
-  return best;
+  return best ?? fallback;
 }
 
 /** 开门：记录 link、同步两端房间的门开启位与渲染。 */
@@ -352,6 +371,7 @@ function finishWalk(link: RoomLink, destId: string, local: { x: number; z: numbe
   const at = roomOf(targetRoom()).t;
   const before = sampleRoom(roomOf(targetRoom()));
   currentRoom = destId;
+  if (link.kind === 'door') lastDoorLinkId = link.id;
   if (currentRoom === def.targetRoom) visitedTarget = true;
   actor.x = local.x;
   actor.z = local.z;
@@ -1201,13 +1221,17 @@ function updateInteract(): void {
       const up = roomFloor(nextRoom) > roomFloor(currentRoom);
       label = `${up ? '上楼' : '下楼'} · ${roomDisplayName(nextRoom)}`;
     } else {
-      const state = stage3d.exitState(actor);
-      if (state.near) {
-        const nextRoom = link.a === currentRoom ? link.b : link.a;
-        const target = roomDisplayName(nextRoom);
-        if (link.kind === 'door') label = state.open ? `进入 · ${target}` : `开门 · ${target}`;
-        else if (link.kind === 'stair') label = `上楼 · ${target}`;
-        else label = `${exitVerb(link.kind)} · ${target}`;
+      // 有楼层平面时，门/窗由真实门洞判断，不再使用旧的西墙锚点。
+      const portHandled = floorPlan && (link.kind === 'door' || link.kind === 'window');
+      if (!portHandled) {
+        const state = stage3d.exitState(actor);
+        if (state.near) {
+          const nextRoom = link.a === currentRoom ? link.b : link.a;
+          const target = roomDisplayName(nextRoom);
+          if (link.kind === 'door') label = state.open ? `进入 · ${target}` : `开门 · ${target}`;
+          else if (link.kind === 'stair') label = `上楼 · ${target}`;
+          else label = `${exitVerb(link.kind)} · ${target}`;
+        }
       }
     }
   }
@@ -1264,18 +1288,21 @@ function interact(): void {
       beginStairClimb(link);
       return;
     }
-    const state = stage3d.exitState(actor);
-    if (state.near) {
-      if (!state.open) {
-        stage3d.openExit();
-        audio.cue('door');
-        addLog('门已打开。', 'ok');
-        updateInteract();
+    const portHandled = floorPlan && (link.kind === 'door' || link.kind === 'window');
+    if (!portHandled) {
+      const state = stage3d.exitState(actor);
+      if (state.near) {
+        if (!state.open) {
+          stage3d.openExit();
+          audio.cue('door');
+          addLog('门已打开。', 'ok');
+          updateInteract();
+          return;
+        }
+        if (link.kind === 'stair') beginStairClimb(link);
+        else takeLink(link);
         return;
       }
-      if (link.kind === 'stair') beginStairClimb(link);
-      else takeLink(link);
-      return;
     }
   }
   const prop = nearestUsableProp();
@@ -1340,6 +1367,7 @@ function takeLink(link: RoomLink, soft = false): void {
   const fade = soft ? beginSoftFade : beginFade;
   fade(() => {
     currentRoom = travel.roomId;
+    if (link.kind === 'door') lastDoorLinkId = link.id;
     if (currentRoom === def.targetRoom) visitedTarget = true;
     syncPanelTab();
     const destRoom =

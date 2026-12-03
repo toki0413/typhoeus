@@ -40,6 +40,8 @@ export interface StairShaft {
   update(time: number, level: number, smoke: number): void;
   /** 相机退到墙外时隐藏对应围护墙。 */
   updateWalls(cameraX: number, cameraZ: number): void;
+  /** 已打开的门 link id；门板滑动让出洞口。 */
+  setDoors(openIds: string[]): void;
 }
 
 const HALF = 3.1;
@@ -124,6 +126,11 @@ export function createStairShaft(
     color: 0xe5b567,
     emissive: 0x3a2a10,
     roughness: 0.5,
+  });
+  const doorMaterial = new THREE.MeshStandardMaterial({
+    color: 0x5a4630,
+    roughness: 0.75,
+    metalness: 0.08,
   });
 
   const box = (
@@ -222,6 +229,47 @@ export function createStairShaft(
       if (cursor < WALL_LENGTH / 2) addWall(target, spec.axis, cursor, WALL_LENGTH / 2, y0, y1);
     }
   }
+
+  // —— 本层门板：关着时堵住洞口，打开后沿墙滑开 ——
+  interface ShaftDoor {
+    linkId: string;
+    mesh: THREE.Mesh;
+    axis: 'x' | 'z';
+    base: THREE.Vector3;
+    width: number;
+    open: number;
+    target: number;
+  }
+  const shaftDoors: ShaftDoor[] = [];
+  for (const port of ports) {
+    if (port.kind !== 'door') continue;
+    const spec = SIDES.find((item) => item.side === port.side);
+    if (!spec) continue;
+    const width = port.width * 0.94;
+    const geometry =
+      spec.axis === 'x'
+        ? new THREE.BoxGeometry(0.07, 2.0, width)
+        : new THREE.BoxGeometry(width, 2.0, 0.07);
+    const mesh = new THREE.Mesh(geometry, doorMaterial);
+    mesh.position.set(
+      spec.axis === 'x' ? 0 : port.offset,
+      floor * SHAFT_LEVEL_H + 1.01,
+      spec.axis === 'x' ? port.offset : 0
+    );
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    wallGroups[port.side].add(mesh);
+    shaftDoors.push({
+      linkId: port.linkId,
+      mesh,
+      axis: spec.axis,
+      base: mesh.position.clone(),
+      width,
+      open: 0,
+      target: 0,
+    });
+  }
+  let lastTime = 0;
 
   // —— 楼层标识：东墙每层一块发光层牌 ——
   for (let level = 0; level < SHAFT_LEVELS; level++) {
@@ -356,6 +404,18 @@ export function createStairShaft(
       smokeMesh.position.y = (top + bottom) / 2;
       // 灯带随火场缓慢呼吸，提示这里仍在燃烧的楼体里。
       edgeLight.emissiveIntensity = 0.7 + 0.3 * Math.sin(time * 1.4);
+      // 门板滑动。
+      const delta = Math.max(0, Math.min(0.1, time - lastTime));
+      lastTime = time;
+      for (const door of shaftDoors) {
+        door.open += (door.target - door.open) * Math.min(1, delta * 12);
+        const shift = door.width * door.open;
+        if (door.axis === 'x') {
+          door.mesh.position.set(door.base.x, door.base.y, door.base.z + shift);
+        } else {
+          door.mesh.position.set(door.base.x + shift, door.base.y, door.base.z);
+        }
+      }
     },
     updateWalls(cameraX, cameraZ) {
       const localX = cameraX - group.position.x;
@@ -364,6 +424,12 @@ export function createStairShaft(
         const coord = spec.axis === 'x' ? localX : localZ;
         wallGroups[spec.side].visible =
           spec.sign < 0 ? coord >= -(HALF - 0.12) : coord <= HALF - 0.12;
+      }
+    },
+    setDoors(openIds) {
+      const open = new Set(openIds);
+      for (const door of shaftDoors) {
+        door.target = open.has(door.linkId) ? 1 : 0;
       }
     },
   };
