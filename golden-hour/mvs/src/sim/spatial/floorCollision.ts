@@ -9,7 +9,8 @@ import { roomAt, toLocal } from './floorLayout';
 
 export const ROOM_HALF = 3;
 export const WALL_INNER = 2.94;
-export const GAP_PASS_HALF = 0.34;
+/** 门洞可通过的半宽；比“门框内净宽减半径”略宽，避免擦着门框卡住。 */
+export const GAP_PASS_HALF = 0.46;
 export const THRESHOLD_DEPTH = 0.9;
 
 const SOFA = { minX: 0.9, maxX: 2.4, minZ: 1.1, maxZ: 2.5 };

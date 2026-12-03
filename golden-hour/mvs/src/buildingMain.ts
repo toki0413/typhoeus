@@ -387,10 +387,26 @@ function finishWalk(link: RoomLink, destId: string, local: { x: number; z: numbe
   });
   addLog(`进入 ${roomDisplayName(currentRoom)}`);
   recalcRoutes();
+  // 走路进门时保持原有镜头方向，避免按住 W 时被自动转向带偏。
   syncResidents();
   refreshTools();
   updateHud();
   checkOutcome();
+}
+
+/** 进入房间后让镜头朝向下一段路线的门；没有路线时朝向房间中心。 */
+function faceNextExit(): void {
+  if (!stage3d || !floorPlan) return;
+  const room = floorPlan.byId[currentRoom];
+  if (!room) return;
+  const link = nextLink();
+  const port = link ? room.ports.find((item) => item.linkId === link.id) ?? null : null;
+  if (port) {
+    const target = entryPoint(room, port, 0.8);
+    stage3d.faceDirection(target.x - actor.x, target.z - actor.z);
+    return;
+  }
+  stage3d.faceDirection(-actor.x, -actor.z);
 }
 
 /** 一段正在播放的楼梯攀爬；期间冻结手动移动，只推进动画与火场。 */
@@ -1158,6 +1174,7 @@ function takeRoute(index: number): void {
 
   addLog(`通过 ${route.steps.map((step) => step.kind).join(' → ')}，到达 ${currentRoom}`, 'ok');
   recalcRoutes();
+  faceNextExit();
   syncResidents();
   refreshTools();
   updateHud();
@@ -1410,6 +1427,7 @@ function takeLink(link: RoomLink, soft = false): void {
 
     addLog(`通过 ${stepLabel}，到达 ${roomDisplayName(currentRoom)}`, 'ok');
     recalcRoutes();
+    faceNextExit();
     syncResidents();
     refreshTools();
     updateHud();
@@ -1441,11 +1459,13 @@ function beginStairClimb(link: RoomLink): void {
     fromLevel,
     toLevel,
     t: 0,
-    duration: 1.9,
+    duration: 1.55,
     travelTime: travel.time,
     before: sampleRoom(roomOf(targetRoom())),
     at: roomOf(targetRoom()).t,
   };
+  // 镜头顺着楼梯方向：0F 向北上行，1F 向南下行。
+  stage3d?.faceDirection(0, fromLevel % 2 === 0 ? 1 : -1);
   audio.cue('stair');
   addLog(toLevel > fromLevel ? '沿楼梯上行…' : '沿楼梯下行…', 'info');
   interactButton?.classList.remove('show');
@@ -1489,6 +1509,7 @@ function finishClimb(): void {
     'ok'
   );
   recalcRoutes();
+  faceNextExit();
   syncResidents();
   refreshTools();
   updateHud();
@@ -2003,7 +2024,8 @@ function updateWorld(dt: number): void {
         const room = floorPlan.byId[currentRoom];
         const global = toGlobal(room, { x: actor.x, z: actor.z });
         const len = Math.hypot(lastMove.x, lastMove.z) || 1;
-        const step = actorSpeed(actor) * dt;
+        // 室内步行速度略快于默认值，6m 房间约 2.7s 走完，减少拖沓感。
+        const step = actorSpeed(actor, 2.2) * dt;
         const target = {
           x: global.x + (lastMove.x / len) * step,
           z: global.z + (lastMove.z / len) * step,
@@ -2267,6 +2289,7 @@ if (stage3d) {
   stage3d.setFloor(plan);
   stage3d.setRoom(currentRoom);
   stage3d.setDoors([...openedLinks]);
+  faceNextExit();
 }
 loop = startBuildingFrame({ update: updateWorld, render: renderWorld, hud: hudTick });
 // 开局先做课前测；跳过也能直接进入火场。

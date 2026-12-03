@@ -116,6 +116,8 @@ export interface ThirdPersonStage {
   dispose(): void;
   /** 相机水平朝向（弧度）。移动输入据此旋转到世界方向。 */
   cameraYaw(): number;
+  /** 让角色朝向 (dx,dz)，镜头转到角色身后；进入房间或开始上楼时用。 */
+  faceDirection(dx: number, dz: number): void;
   /** 设置当前房间的出口；同一 linkId 重复设置不会重置门的状态。 */
   setExit(exit: ExitInfo | null): void;
   /** 角色与出口的相对状态。 */
@@ -223,7 +225,7 @@ export function createThirdPersonStage(
   scene.background = new THREE.Color(0x06080b);
   scene.fog = new THREE.Fog(0x06080b, 10, 24);
 
-  const camera = new THREE.PerspectiveCamera(58, 1, 0.05, 60);
+  const camera = new THREE.PerspectiveCamera(62, 1, 0.05, 60);
 
   scene.add(new THREE.HemisphereLight(0x8fa6bd, 0x0a0d11, 0.9));
   const keyLight = new THREE.DirectionalLight(0xffe0b8, 1.15);
@@ -879,8 +881,9 @@ export function createThirdPersonStage(
 
   // —— 相机状态与触控 ——
   let yaw = -Math.PI / 2;
-  let pitch = 0.34;
-  let distance = 3.6;
+  let pitch = 0.3;
+  // 默认距离略小于半个房间，镜头多数时间留在室内，避免围护墙频繁消失。
+  let distance = 2.7;
   let camReady = false;
   const camPos = new THREE.Vector3();
   let lastActorX = Number.NaN;
@@ -924,7 +927,7 @@ export function createThirdPersonStage(
     if (pointers.size >= 2) {
       const span = pointerSpan();
       if (pinchSpan > 0 && span > 0) {
-        distance = clamp(pinchDistance * (pinchSpan / span), 2.2, 5.2);
+        distance = clamp(pinchDistance * (pinchSpan / span), 1.9, 4.2);
       }
       return;
     }
@@ -952,7 +955,7 @@ export function createThirdPersonStage(
 
   function onWheel(event: WheelEvent): void {
     event.preventDefault();
-    distance = clamp(distance + Math.sign(event.deltaY) * 0.35, 2.2, 5.2);
+    distance = clamp(distance + Math.sign(event.deltaY) * 0.35, 1.9, 4.2);
   }
 
   canvas.addEventListener('pointerdown', onPointerDown);
@@ -1121,8 +1124,8 @@ export function createThirdPersonStage(
     lastActorX = px;
     lastActorZ = pz;
     playerRoot.position.set(px, groundY, pz);
-    // 刚进入房间时朝向房内（+X），避免带着上一房间的朝向面对墙。
-    if (snap) heading = Math.PI / 2;
+    // 瞬移/跨房间或镜头重置时，角色朝向镜头正前方，避免面对墙。
+    if (snap) heading = yaw + Math.PI;
     if (input.moving) {
       heading = dampAngle(heading, Math.atan2(input.moving.x, input.moving.z), 12, dt);
     }
@@ -1308,12 +1311,21 @@ export function createThirdPersonStage(
     };
   }
 
+  /** 角色朝 (dx,dz)，镜头放到角色身后；yaw 与 heading 同步，避免上楼时横着走。 */
+  function faceDirection(dx: number, dz: number): void {
+    const len = Math.hypot(dx, dz);
+    if (!Number.isFinite(len) || len < 1e-4) return;
+    heading = Math.atan2(dx / len, dz / len);
+    yaw = heading + Math.PI;
+  }
+
   return {
     sync,
     render,
     resize,
     dispose,
     cameraYaw: () => yaw,
+    faceDirection,
     setExit,
     exitState,
     openExit,
