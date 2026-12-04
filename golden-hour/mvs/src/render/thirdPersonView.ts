@@ -512,6 +512,40 @@ export function createThirdPersonStage(
     cameraObstacles = [...floorWorld.colliders];
   }
 
+  /** 楼梯间与同层邻房共边的方向；这些墙由整层实景统一建，楼梯井不能重复建。 */
+  function sharedSidesFor(room: RoomPlan): Side[] {
+    if (!floorPlan) return [];
+    const sides: Side[] = [];
+    for (const side of ['north', 'south', 'east', 'west'] as Side[]) {
+      let shared = false;
+      for (const other of floorPlan.rooms) {
+        if (other.id === room.id) continue;
+        const overlapZ =
+          Math.min(room.bounds.z + room.bounds.d, other.bounds.z + other.bounds.d) -
+          Math.max(room.bounds.z, other.bounds.z);
+        const overlapX =
+          Math.min(room.bounds.x + room.bounds.w, other.bounds.x + other.bounds.w) -
+          Math.max(room.bounds.x, other.bounds.x);
+        if (side === 'east' || side === 'west') {
+          const touch =
+            side === 'east'
+              ? Math.abs(room.bounds.x + room.bounds.w - other.bounds.x) < 0.05
+              : Math.abs(other.bounds.x + other.bounds.w - room.bounds.x) < 0.05;
+          if (touch && overlapZ > 0.9) shared = true;
+        } else {
+          const touch =
+            side === 'north'
+              ? Math.abs(room.bounds.z + room.bounds.d - other.bounds.z) < 0.05
+              : Math.abs(other.bounds.z + other.bounds.d - room.bounds.z) < 0.05;
+          if (touch && overlapX > 0.9) shared = true;
+        }
+        if (shared) break;
+      }
+      if (shared) sides.push(side);
+    }
+    return sides;
+  }
+
   /** 楼层里每座楼梯间都放一个楼梯井；不在本层的隐藏。 */
   function ensureShafts(): void {
     if (!floorPlan) {
@@ -525,7 +559,11 @@ export function createThirdPersonStage(
       ids.add(room.id);
       let shaft = shaftInstances.get(room.id);
       if (!shaft) {
-        shaft = createStairShaft({ floor: room.floor, ports: room.ports });
+        shaft = createStairShaft({
+          floor: room.floor,
+          ports: room.ports,
+          sharedSides: sharedSidesFor(room),
+        });
         shaftRoot.add(shaft.group);
         shaftInstances.set(room.id, shaft);
       }
@@ -1002,6 +1040,21 @@ export function createThirdPersonStage(
     // 楼梯井上方 3m 就是下一层楼板，镜头不能抬到楼板上面去（按楼层高度，不按脚底）。
     const ceiling = inStairRoom() ? floorY + SHAFT_LEVEL_H - 0.3 : baseY + WALL_H + 2.6;
     desired.y = clamp(desired.y, baseY + 0.75, ceiling);
+
+    // 抬高/内移后的位置再打一次弹簧臂，避免镜头落进梯段或扶手。
+    const finalOffset = desired.clone().sub(look);
+    const finalReach = finalOffset.length();
+    if (inStairRoom() && finalReach > 0.01 && cameraObstacles.length > 0) {
+      const dir = finalOffset.normalize();
+      raycaster.set(look, dir);
+      raycaster.near = 0.05;
+      raycaster.far = finalReach;
+      const hits = raycaster.intersectObjects(cameraObstacles, true);
+      if (hits.length > 0) {
+        const allowed = clamp(hits[0].distance - 0.16, 0.4, finalReach);
+        desired = look.clone().addScaledVector(dir, allowed);
+      }
+    }
 
     // 只平滑相机位置；视线每帧直接锁定角色当前位置。
     // 若连视线一起平滑，角色移动时会滞后于镜头，画面上就会偏离中心。

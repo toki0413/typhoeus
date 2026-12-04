@@ -2032,7 +2032,7 @@ function updateWorld(dt: number): void {
           },
           floor,
           stairFeetY,
-          0.26
+          0.32
         );
         actor.x = move.x;
         actor.z = move.z;

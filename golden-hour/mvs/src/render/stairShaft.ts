@@ -84,10 +84,11 @@ function signTexture(label: string): THREE.CanvasTexture | null {
 }
 
 export function createStairShaft(
-  options: { floor?: number; ports?: DoorPort[] } = {}
+  options: { floor?: number; ports?: DoorPort[]; sharedSides?: Side[] } = {}
 ): StairShaft {
   const floor = options.floor ?? 0;
   const ports = options.ports ?? [];
+  const sharedSides = new Set(options.sharedSides ?? []);
   const group = new THREE.Group();
   group.visible = false;
 
@@ -181,8 +182,8 @@ export function createStairShaft(
     for (let level = 0; level < SHAFT_LEVELS; level++) {
       const y0 = level * SHAFT_LEVEL_H;
       const y1 = y0 + SHAFT_LEVEL_H;
-      // 本层有门洞的墙由整层实景统一建（含门板），这里不再重复。
-      if (level === floor && sidePorts.length > 0) continue;
+      // 本层与邻房共用的墙（无论有没有门洞）都由整层实景统一建，避免双层墙/穿模。
+      if (level === floor && (sharedSides.has(spec.side) || sidePorts.length > 0)) continue;
       const active = level === floor ? [...sidePorts].sort((a, b) => a.offset - b.offset) : [];
       let cursor = -WALL_LENGTH / 2;
       for (const port of active) {
@@ -249,15 +250,17 @@ export function createStairShaft(
   const landingWidth = LANE_MAX_X - LANE_MIN_X;
   const landingCenterX = (LANE_MIN_X + LANE_MAX_X) / 2;
 
+  // 墙体中心在 ±3.0，厚 0.14；楼板停在墙内face，避免捅进邻房。
+  const inner = HALF - 0.17;
   for (let level = 0; level < SHAFT_LEVELS; level++) {
     const floorY = level * SHAFT_LEVEL_H;
     // 东侧房间地面。
-    const eastWidth = HALF - EAST_FLOOR_MIN;
-    box(eastWidth, 0.18, HALF * 2, EAST_FLOOR_MIN + eastWidth / 2, floorY - 0.09, 0, concrete);
+    const eastWidth = inner - EAST_FLOOR_MIN;
+    box(eastWidth, 0.18, inner * 2, EAST_FLOOR_MIN + eastWidth / 2, floorY - 0.09, 0, concrete);
     // 南平台：每层进出与下行的起点。
     box(landingWidth, 0.18, 1.0, landingCenterX, floorY - 0.09, SHAFT_ANCHOR_Z, concrete);
     // 楼层边缘暖色灯带。
-    box(0.06, 0.03, HALF * 2 - 0.6, EAST_FLOOR_MIN, floorY + 0.02, 0, edgeLight);
+    box(0.06, 0.03, inner * 2 - 0.6, EAST_FLOOR_MIN, floorY + 0.02, 0, edgeLight);
 
     if (level >= SHAFT_LEVELS - 1) continue;
     // 北侧半平台：东梯段到顶后转向西梯段。
@@ -306,18 +309,18 @@ export function createStairShaft(
     }
   }
   // 顶层封板。
-  box(HALF * 2, 0.2, HALF * 2, 0, SHAFT_LEVELS * SHAFT_LEVEL_H, 0, concrete);
+  box(inner * 2, 0.2, inner * 2, 0, SHAFT_LEVELS * SHAFT_LEVEL_H, 0, concrete);
 
-  // 四角立柱，给楼梯井一个轮廓。
+  // 四角立柱，给楼梯井一个轮廓；收在墙内，避免伸进邻房。
   for (const sx of [-1, 1] as const) {
     for (const sz of [-1, 1] as const) {
       box(
-        0.22,
+        0.18,
         SHAFT_LEVELS * SHAFT_LEVEL_H + 0.4,
-        0.22,
-        sx * 3.0,
+        0.18,
+        sx * (inner - 0.09),
         (SHAFT_LEVELS * SHAFT_LEVEL_H) / 2,
-        sz * 3.0,
+        sz * (inner - 0.09),
         concrete
       );
     }
@@ -332,7 +335,7 @@ export function createStairShaft(
     side: THREE.BackSide,
   });
   const smokeMesh = new THREE.Mesh(
-    new THREE.BoxGeometry(HALF * 2 - 0.1, 1, HALF * 2 - 0.1),
+    new THREE.BoxGeometry(inner * 2 - 0.04, 1, inner * 2 - 0.04),
     smokeMaterial
   );
   // 烟层不参与相机遮挡射线。
