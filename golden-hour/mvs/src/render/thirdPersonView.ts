@@ -895,6 +895,10 @@ export function createThirdPersonStage(
   let stairBlend = 0;
   /** 镜头离角色太近时把角色淡出，避免头盔糊满屏幕。 */
   let charFade = 1;
+  /** 0..1，楼梯井里弹簧臂被压死时切到井内开阔角的程度。 */
+  let crushBlend = 0;
+  /** 当前选用的井内兜底机位（房间局部坐标）。 */
+  let shaftAnchor: [number, number] = [1.9, 1.9];
   let charFadeApplied = -1;
   let charFadeTransparent = false;
   let camReady = false;
@@ -1187,8 +1191,52 @@ export function createThirdPersonStage(
       if (clear < finalReach) desired = look.clone().addScaledVector(finalDir, clear);
     }
 
-    // 镜头离得太近时淡出角色，保证还能看见前方梯段（按水平臂长判断）。
-    const fadeTarget = clamp((armLength - 0.5) / 0.9, 0.12, 1);
+    // 楼梯井兜底：弹簧臂被墙/梯段压到角色身上时，改退到井内东侧开阔地的一角。
+    // 单纯抬高会变成俯视，镜头离头太近还会钻进头盔，所以换机位而不是继续挤。
+    let crushTarget = 0;
+    if (stairBlend > 0.01) {
+      const effective = Math.min(targetArm, armLength, rig.dist);
+      crushTarget = stairBlend * clamp((1.15 - effective) / 0.65, 0, 1);
+    }
+    if (snap || !camReady) {
+      crushBlend = crushTarget;
+    } else {
+      crushBlend += (crushTarget - crushBlend) * (1 - Math.exp(-6 * dt));
+    }
+    if (crushBlend > 0.001) {
+      const localX = px - roomCenter.x;
+      const localZ = pz - roomCenter.z;
+      const candidates: Array<[number, number]> = [
+        [1.9, 1.9],
+        [1.9, -1.9],
+        [0.1, 2.2],
+        [0.1, -2.2],
+      ];
+      let best = shaftAnchor;
+      let bestScore = -Infinity;
+      for (const candidate of candidates) {
+        const gap = Math.hypot(candidate[0] - localX, candidate[1] - localZ);
+        const same =
+          candidate[0] === shaftAnchor[0] && candidate[1] === shaftAnchor[1] ? 0.9 : 0;
+        // 太贴近角色时宁可换角，也不要把镜头放在角色脸上。
+        const score = gap + same - (gap < 1.2 ? 2 : 0);
+        if (score > bestScore) {
+          bestScore = score;
+          best = candidate;
+        }
+      }
+      shaftAnchor = best;
+      const anchor = new THREE.Vector3(
+        roomCenter.x + best[0],
+        Math.min(ceiling, baseY + 2.35),
+        roomCenter.z + best[1]
+      );
+      desired.lerp(anchor, crushBlend);
+    }
+
+    // 镜头离得太近时淡出角色，保证还能看见前方梯段。
+    const finalDistance = desired.distanceTo(look);
+    const fadeTarget = clamp((finalDistance - 0.55) / 0.9, 0.1, 1);
     if (snap || !camReady) {
       charFade = fadeTarget;
     } else {
