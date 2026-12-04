@@ -871,6 +871,9 @@ export function createThirdPersonStage(
       bodyPivot.add(root);
       model = loaded;
       fallback.visible = false;
+      // 新模型的材质要重新套用当前的淡出状态。
+      charFadeApplied = -1;
+      charFadeTransparent = false;
       playClip('Idle');
     })
     .catch(() => {
@@ -882,6 +885,18 @@ export function createThirdPersonStage(
   let pitch = 0.3;
   // 默认距离略小于半个房间，镜头多数时间留在室内，避免围护墙频繁消失。
   let distance = 2.7;
+  /** 弹簧臂当前长度：被挡时立即缩短，障碍消失后缓慢弹回。 */
+  let armLength = distance;
+  /** 楼梯井里因空间不足而平滑抬高的量（米）。 */
+  let extraLift = 0;
+  /** 楼梯井里绕开身后墙面/梯段的侧摆角（弧度）。 */
+  let swing = 0;
+  /** 0..1，进入楼梯井时平滑过渡。 */
+  let stairBlend = 0;
+  /** 镜头离角色太近时把角色淡出，避免头盔糊满屏幕。 */
+  let charFade = 1;
+  let charFadeApplied = -1;
+  let charFadeTransparent = false;
   let camReady = false;
   const camPos = new THREE.Vector3();
   const raycaster = new THREE.Raycaster();
@@ -992,6 +1007,102 @@ export function createThirdPersonStage(
   resize();
   window.addEventListener('resize', resize);
 
+  /** 相机探测半径：用一圈偏移射线近似球体扫掠，避免从栏杆/墙角漏过去。 */
+  const CAMERA_PROBE_RADIUS = 0.22;
+
+  /** 按当前 yaw/pitch 生成一根弹簧臂（方向 + 可用长度）。 */
+  function cameraRig(
+    yawOffset: number,
+    ceiling: number,
+    baseY: number,
+    lookY: number
+  ): { dir: THREE.Vector3; dist: number } {
+    const cosPitch = Math.cos(pitch);
+    const raw = new THREE.Vector3(
+      Math.sin(yaw + yawOffset) * cosPitch * distance,
+      Math.sin(pitch) * distance,
+      Math.cos(yaw + yawOffset) * cosPitch * distance
+    );
+    raw.y = clamp(raw.y, baseY + 0.75 - lookY, ceiling - lookY);
+    const dist = Math.max(0.3, raw.length());
+    return { dir: raw.multiplyScalar(1 / dist), dist };
+  }
+
+  /**
+   * 相机弹簧臂碰撞：多点射线近似球体扫掠。
+   * multi=true 用中心+上下左右 5 条射线，代价略高，只给最终位置用。
+   */
+  function armClearDistance(
+    look: THREE.Vector3,
+    dir: THREE.Vector3,
+    maxDist: number,
+    multi: boolean
+  ): number {
+    if (cameraObstacles.length === 0) return maxDist;
+    let best = maxDist;
+    const up =
+      Math.abs(dir.y) > 0.98 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0);
+    const side = new THREE.Vector3().crossVectors(dir, up);
+    if (side.lengthSq() < 1e-5) side.set(1, 0, 0);
+    side.normalize();
+    const vertical = new THREE.Vector3().crossVectors(side, dir).normalize();
+    const r = CAMERA_PROBE_RADIUS;
+    const samples = multi
+      ? ([
+          [0, 0],
+          [r, 0],
+          [-r, 0],
+          [0, r],
+          [0, -r],
+        ] as const)
+      : ([[0, 0]] as const);
+    for (const [sx, sy] of samples) {
+      const origin = look.clone().addScaledVector(side, sx).addScaledVector(vertical, sy);
+      raycaster.set(origin, dir);
+      raycaster.near = 0.05;
+      raycaster.far = maxDist + r + 0.3;
+      const hits = raycaster.intersectObjects(cameraObstacles, true);
+      if (hits.length > 0) {
+        best = Math.min(best, Math.max(0.45, hits[0].distance - r - 0.1));
+      }
+    }
+    return best;
+  }
+
+  /** 越肩镜头被压到角色身上时，平滑淡出角色本体（保留脚下影子）。 */
+  function applyCharacterFade(value: number): void {
+    if (Math.abs(value - charFadeApplied) < 0.02) return;
+    charFadeApplied = value;
+    const transparent = value < 0.995;
+    if (transparent !== charFadeTransparent) {
+      charFadeTransparent = transparent;
+      bodyPivot.traverse((object) => {
+        if (!(object instanceof THREE.Mesh)) return;
+        const materials = Array.isArray(object.material) ? object.material : [object.material];
+        for (const material of materials) {
+          if (!(material instanceof THREE.Material)) continue;
+          if (material.userData.baseTransparent === undefined) {
+            material.userData.baseTransparent = material.transparent;
+          }
+          material.transparent = transparent || material.userData.baseTransparent === true;
+          material.needsUpdate = true;
+        }
+      });
+    }
+    bodyPivot.traverse((object) => {
+      if (!(object instanceof THREE.Mesh)) return;
+      const materials = Array.isArray(object.material) ? object.material : [object.material];
+      for (const material of materials) {
+        if (!(material instanceof THREE.Material)) continue;
+        if (material.userData.baseOpacity === undefined) {
+          material.userData.baseOpacity = material.opacity;
+        }
+        material.opacity = (material.userData.baseOpacity as number) * value;
+        material.depthWrite = value > 0.6;
+      }
+    });
+  }
+
   function updateCamera(
     px: number,
     pz: number,
@@ -1000,70 +1111,93 @@ export function createThirdPersonStage(
     eye: number,
     baseY: number
   ): void {
-    const targetY = baseY + eye;
-    const cosPitch = Math.cos(pitch);
-    const look = new THREE.Vector3(px, targetY, pz);
-    let desired = new THREE.Vector3(
-      px + Math.sin(yaw) * cosPitch * distance,
-      targetY + Math.sin(pitch) * distance,
-      pz + Math.cos(yaw) * cosPitch * distance
-    );
-
-    // 弹簧臂：从角色视线向后打一条射线，撞到整层墙体就把镜头收近。
-    const offset = desired.clone().sub(look);
-    const reach = offset.length();
-    let allowed = reach;
-    if (reach > 0.01 && cameraObstacles.length > 0) {
-      const dir = offset.clone().normalize();
-      raycaster.set(look, dir);
-      raycaster.near = 0.05;
-      raycaster.far = reach;
-      const hits = raycaster.intersectObjects(cameraObstacles, true);
-      if (hits.length > 0) allowed = clamp(hits[0].distance - 0.18, 0.55, reach);
-    }
-    const dir = offset.lengthSq() > 0.0001 ? offset.clone().normalize() : new THREE.Vector3();
-    if (allowed < 1.8) {
-      // 贴墙时后退空间不足：抬高并稍微朝房间中心偏移，保证镜头仍在室内。
-      const inward = new THREE.Vector3(roomCenter.x - px, 0, roomCenter.z - pz);
-      if (inward.lengthSq() < 0.01) inward.set(-dir.x, 0, -dir.z);
-      inward.normalize();
-      if (inStairRoom()) {
-        // 楼梯井窄，抬太高会变成俯视；只略高于视线，并多向内让一点。
-        desired.set(look.x + inward.x * 0.95, look.y + 1.05, look.z + inward.z * 0.95);
-      } else {
-        desired.set(
-          look.x + inward.x * 0.7,
-          Math.max(look.y + 2.0, baseY + WALL_H + 0.5),
-          look.z + inward.z * 0.7
-        );
-      }
+    const stair = inStairRoom();
+    if (snap) {
+      stairBlend = stair ? 1 : 0;
+      extraLift = 0;
+      swing = 0;
     } else {
-      desired = look.clone().addScaledVector(dir, allowed);
-      const horizontal = Math.hypot(desired.x - px, desired.z - pz);
-      if (horizontal < 1.1) desired.y += (1.1 - horizontal) * 1.2;
+      stairBlend += ((stair ? 1 : 0) - stairBlend) * (1 - Math.exp(-8 * dt));
     }
+    // 楼梯井里视线略抬高一点，兼顾脚下踏步与前方平台。
+    const look = new THREE.Vector3(px, baseY + eye + 0.12 * stairBlend, pz);
     // 镜头最多抬到脚底上方约一层，避免穿进上一层的楼板。
-    const ceiling = inStairRoom() ? baseY + SHAFT_LEVEL_H - 0.3 : baseY + WALL_H + 2.6;
-    desired.y = clamp(desired.y, baseY + 0.75, ceiling);
+    const ceiling = stair ? baseY + SHAFT_LEVEL_H - 0.3 : baseY + WALL_H + 2.6;
 
-    // 抬高/内移后的位置再打一次弹簧臂，避免镜头落进梯段或扶手。
+    // 楼梯井太窄时，先看正后方够不够；不够就向两侧转，绕开墙面与梯段。
+    let targetSwing = 0;
+    if (stairBlend > 0.02 && cameraObstacles.length > 0) {
+      const straight = cameraRig(0, ceiling, baseY, look.y);
+      const straightClear = armClearDistance(look, straight.dir, straight.dist, false);
+      if (straightClear < Math.min(straight.dist, 1.9) - 0.05) {
+        let bestScore = straightClear;
+        let bestOffset = 0;
+        for (const offset of [0.45, -0.45, 0.9, -0.9, 1.05, -1.05]) {
+          const candidate = cameraRig(offset, ceiling, baseY, look.y);
+          const clear = armClearDistance(look, candidate.dir, candidate.dist, false);
+          // 保持当前侧，避免左右来回跳。
+          const sameSide = Math.sign(offset) === Math.sign(swing) ? 0.1 : 0;
+          const score = clear + sameSide - Math.abs(offset) * 0.1;
+          if (score > bestScore + 0.05) {
+            bestScore = score;
+            bestOffset = offset;
+          }
+        }
+        if (bestOffset !== 0 && bestScore > straightClear + 0.3) {
+          targetSwing = bestOffset * stairBlend;
+        }
+      }
+    }
+    const swingRate = Math.abs(targetSwing) > Math.abs(swing) ? 10 : 3;
+    swing += (targetSwing - swing) * (1 - Math.exp(-swingRate * dt));
+
+    // 弹簧臂：多点射线近似球体扫掠，被挡的瞬间收近，绝不穿进墙/栏杆。
+    const rig = cameraRig(swing, ceiling, baseY, look.y);
+    const targetArm = armClearDistance(look, rig.dir, rig.dist, true);
+    const previousArm = armLength;
+    if (!camReady || snap) {
+      armLength = targetArm;
+    } else if (targetArm < armLength) {
+      armLength = targetArm;
+    } else {
+      // 障碍消失后缓慢弹回，避免“啪”地弹开。
+      armLength += (targetArm - armLength) * (1 - Math.exp(-3 * dt));
+    }
+    armLength = Math.min(armLength, rig.dist);
+
+    // 楼梯井空间窄：镜头被压近时按“缺多少”平滑抬高，形成越肩俯角；
+    // 离开窄处再缓慢落回，不再突然跳到天花板。
+    const tight = stairBlend > 0.01 ? clamp((1.7 - armLength) / 1.7, 0, 1) : 0;
+    const liftTarget = tight * 1.0;
+    if (snap || !camReady) {
+      extraLift = liftTarget;
+    } else {
+      extraLift += (liftTarget - extraLift) * (1 - Math.exp(-4.5 * dt));
+    }
+
+    let desired = look.clone().addScaledVector(rig.dir, armLength);
+    desired.y = Math.min(ceiling, desired.y + extraLift);
+
+    // 抬高后的位置再探一次，避免镜头落进梯段或扶手。
     const finalOffset = desired.clone().sub(look);
     const finalReach = finalOffset.length();
-    if (inStairRoom() && finalReach > 0.01 && cameraObstacles.length > 0) {
-      const dir = finalOffset.normalize();
-      raycaster.set(look, dir);
-      raycaster.near = 0.05;
-      raycaster.far = finalReach;
-      const hits = raycaster.intersectObjects(cameraObstacles, true);
-      if (hits.length > 0) {
-        const allowed = clamp(hits[0].distance - 0.16, 0.4, finalReach);
-        desired = look.clone().addScaledVector(dir, allowed);
-      }
+    if (finalReach > 0.01) {
+      const finalDir = finalOffset.clone().multiplyScalar(1 / finalReach);
+      const clear = armClearDistance(look, finalDir, finalReach, true);
+      if (clear < finalReach) desired = look.clone().addScaledVector(finalDir, clear);
     }
 
-    // 只平滑相机位置；视线每帧直接锁定角色当前位置。
-    // 若连视线一起平滑，角色移动时会滞后于镜头，画面上就会偏离中心。
-    if (!camReady || snap) {
+    // 镜头离得太近时淡出角色，保证还能看见前方梯段（按水平臂长判断）。
+    const fadeTarget = clamp((armLength - 0.5) / 0.9, 0.12, 1);
+    if (snap || !camReady) {
+      charFade = fadeTarget;
+    } else {
+      charFade += (fadeTarget - charFade) * (1 - Math.exp(-9 * dt));
+    }
+    applyCharacterFade(charFade);
+
+    // 只平滑推远和横向移动；拉近已经立即到位。
+    if (!camReady || snap || armLength < previousArm) {
       camPos.copy(desired);
       camReady = true;
     } else {
