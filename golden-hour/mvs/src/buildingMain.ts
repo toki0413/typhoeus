@@ -70,7 +70,13 @@ import { createMovementInput } from './app/buildingInput';
 import { createBuildingAudio } from './audio/buildingAudio';
 import { STANCE_LABEL, nextStance } from './app/stance';
 import { nearestProp, roomProps, type RoomProp } from './app/roomProps';
-import { climbPose, SHAFT_ANCHOR_X, stairAnchorZ } from './render/stairShaft';
+import {
+  moveOnStairs,
+  nearestStairSurface,
+  SHAFT_ANCHOR_X,
+  SHAFT_ANCHOR_Z,
+  stairEntryFeetY,
+} from './sim/spatial/stairGeometry';
 import {
   buildFloorPlan,
   entryPoint,
@@ -126,6 +132,8 @@ declare global {
       mode: '3d';
       debug: () => ReturnType<ThirdPersonStage['debug']>;
       pick: (x: number, y: number) => ReturnType<ThirdPersonStage['pick']>;
+      project: (x: number, y: number, z: number) => ReturnType<ThirdPersonStage['project']>;
+      face: (x: number, z: number) => void;
     };
   }
 }
@@ -134,6 +142,8 @@ if (stage3d) {
     mode: '3d',
     debug: () => stage3d.debug(),
     pick: (x, y) => stage3d.pick({ x, y }),
+    project: (x, y, z) => stage3d.project(x, y, z),
+    face: (x, z) => stage3d.faceDirection(x, z),
   };
 }
 const params = new URLSearchParams(window.location.search);
@@ -292,7 +302,7 @@ function currentProps(): RoomProp[] {
 
 /** 角色脚边可用的补给点；已取用或距离过远返回 null。 */
 function nearestUsableProp(): RoomProp | null {
-  if (!stage3d || ended || quizOpen || fadeLock || climb) return null;
+  if (!stage3d || ended || quizOpen || fadeLock) return null;
   const prop = nearestProp(currentProps(), actor.x, actor.z);
   return prop && !usedProps.has(prop.id) ? prop : null;
 }
@@ -337,7 +347,7 @@ function nearestPort(kinds: Array<'door' | 'window'>): {
   port: DoorPort;
   room: RoomPlan;
 } | null {
-  if (!stage3d || !floorPlan || ended || quizOpen || fadeLock || climb) return null;
+  if (!stage3d || !floorPlan || ended || quizOpen || fadeLock) return null;
   const room = floorPlan.byId[currentRoom];
   if (!room) return null;
   // 走远后解除“刚穿过的门”的抑制，允许原路返回。
@@ -391,7 +401,7 @@ function finishWalk(link: RoomLink, destId: string, local: { x: number; z: numbe
   const at = roomOf(targetRoom()).t;
   const before = sampleRoom(roomOf(targetRoom()));
   currentRoom = destId;
-  if (destId.startsWith('stair')) stairEnterAt = performance.now();
+  if (destId.startsWith('stair')) stairFeetY = stairEntryFeetY(roomFloor(destId));
   if (link.kind === 'door') lastDoorLinkId = link.id;
   if (currentRoom === def.targetRoom) visitedTarget = true;
   actor.x = local.x;
@@ -433,23 +443,8 @@ function faceNextExit(): void {
   stage3d.faceDirection(-actor.x, -actor.z);
 }
 
-/** 一段正在播放的楼梯攀爬；期间冻结手动移动，只推进动画与火场。 */
-interface StairClimb {
-  toRoom: string;
-  fromLevel: number;
-  toLevel: number;
-  /** 起步位置：先走到南平台，再沿 U 型梯段上行/下行。 */
-  fromX: number;
-  fromZ: number;
-  t: number;
-  duration: number;
-  travelTime: number;
-  before: ReturnType<typeof sampleRoom>;
-  at: number;
-}
-let climb: StairClimb | null = null;
-/** 攀爬中的世界脚底高度，供 3D 相机跟随。 */
-let climbFeetY: number | null = null;
+/** 楼梯间里的世界脚底高度；普通房间为 null。 */
+let stairFeetY: number | null = null;
 /** 固定风向日程：按模拟时间触发，每条只生效一次。 */
 const WIND_SCHEDULE = [
   { at: 15, x: 1, y: 0, speed: 0.7 },
@@ -942,8 +937,8 @@ function renderRoutes(): void {
   // 手机首屏先告诉玩家：角色就在房间里，可直接走动；跨房间用门/楼梯或路线卡片。
   const touch = window.matchMedia('(pointer: coarse)').matches;
   const hint = touch
-    ? '轻触地面走过去；点到门会自己开门进入，也可直接点路线卡片快速前往。'
-    : '点击地面走过去，点到门会自己开门进入；WASD 也可，按 1/2/3 可快速前往。';
+    ? '轻触地面走过去；门会自动开，楼梯沿梯段走上/走下，也可点路线卡片快速前往。'
+    : '点击地面走过去；门会自动开，楼梯沿梯段走上/走下；WASD 也可，按 1/2/3 快速前往。';
   out.routes.innerHTML =
     `<p class="hint">${hint}</p>` +
     routes
@@ -1233,21 +1228,13 @@ function exitVerb(kind: RoomLink['kind']): string {
 function updateInteract(): void {
   if (!stage3d) return;
   ensureFloorPlan();
-  const link = quizOpen || ended || fadeLock || climb ? null : nextLink();
+  const link = quizOpen || ended || fadeLock ? null : nextLink();
   if (!interactButton) return;
 
   let label: string | null = null;
-  const stairLink =
-    link && link.kind === 'stair' && currentRoom.startsWith('stair') ? link : null;
-  // 楼梯间里“上楼/下楼”优先于门口提示。
-  if (stairLink) {
-    const nextRoom = stairLink.a === currentRoom ? stairLink.b : stairLink.a;
-    const up = roomFloor(nextRoom) > roomFloor(currentRoom);
-    label = `${up ? '上楼' : '下楼'} · ${roomDisplayName(nextRoom)}`;
-  }
   // 同层门/窗：用平面上的真实门洞判断远近。
-  const portHit = stairLink ? null : nearestPort(['door', 'window']);
-  if (!label && portHit) {
+  const portHit = nearestPort(['door', 'window']);
+  if (portHit) {
     const target = roomDisplayName(portHit.port.to);
     if (portHit.port.kind === 'window') {
       label = `翻窗 · ${target}`;
@@ -1257,17 +1244,10 @@ function updateInteract(): void {
       label = `开门 · ${target}`;
     }
   }
-  if (!label && link) {
-    if (link.kind === 'stair' && currentRoom.startsWith('stair')) {
-      // 楼梯间里站在任意位置都能上下楼，不必先走到特定角落。
-      const nextRoom = link.a === currentRoom ? link.b : link.a;
-      const up = roomFloor(nextRoom) > roomFloor(currentRoom);
-      label = `${up ? '上楼' : '下楼'} · ${roomDisplayName(nextRoom)}`;
-    } else if (link.kind === 'ladder' || link.kind === 'breach' || link.kind === 'stair') {
-      // 非门类通道直接按路线提示；门/窗已经由真实门洞提示。
-      const nextRoom = link.a === currentRoom ? link.b : link.a;
-      label = `${exitVerb(link.kind)} · ${roomDisplayName(nextRoom)}`;
-    }
+  if (!label && link && (link.kind === 'ladder' || link.kind === 'breach')) {
+    // 消防梯/破拆仍按路线提示；门/窗和楼梯由真实几何处理。
+    const nextRoom = link.a === currentRoom ? link.b : link.a;
+    label = `${exitVerb(link.kind)} · ${roomDisplayName(nextRoom)}`;
   }
   if (!label) {
     const prop = nearestUsableProp();
@@ -1285,13 +1265,7 @@ function updateInteract(): void {
 
 /** E 键 / 点击提示：先开门，再进入；楼梯与窗直接进入；脚边有补给时优先取用。 */
 function interact(): void {
-  if (!stage3d || ended || quizOpen || fadeLock || climb) return;
-  const routeLink = nextLink();
-  // 楼梯间里优先响应“上楼/下楼”，即使正站在门口。
-  if (routeLink && routeLink.kind === 'stair' && currentRoom.startsWith('stair')) {
-    beginStairClimb(routeLink);
-    return;
-  }
+  if (!stage3d || ended || quizOpen || fadeLock) return;
   const portHit = nearestPort(['door', 'window']);
   if (portHit) {
     const link = roomLinkById(portHit.port.linkId);
@@ -1321,9 +1295,8 @@ function interact(): void {
     return;
   }
   const link = nextLink();
-  if (link && (link.kind === 'stair' || link.kind === 'ladder' || link.kind === 'breach')) {
-    if (link.kind === 'stair') beginStairClimb(link);
-    else takeLink(link);
+  if (link && (link.kind === 'ladder' || link.kind === 'breach')) {
+    takeLink(link);
     return;
   }
   const prop = nearestUsableProp();
@@ -1388,7 +1361,7 @@ function takeLink(link: RoomLink, soft = false): void {
   const fade = soft ? beginSoftFade : beginFade;
   fade(() => {
     currentRoom = travel.roomId;
-    if (currentRoom.startsWith('stair')) stairEnterAt = performance.now();
+    if (currentRoom.startsWith('stair')) stairFeetY = stairEntryFeetY(roomFloor(currentRoom));
     if (link.kind === 'door') lastDoorLinkId = link.id;
     if (currentRoom === def.targetRoom) visitedTarget = true;
     syncPanelTab();
@@ -1398,7 +1371,8 @@ function takeLink(link: RoomLink, soft = false): void {
     // 楼梯间直接落在楼梯口；同层房间落在门内侧；否则沿用旧落点。
     if (currentRoom.startsWith('stair')) {
       actor.x = SHAFT_ANCHOR_X;
-      actor.z = stairAnchorZ(roomFloor(currentRoom));
+      actor.z = SHAFT_ANCHOR_Z;
+      stairFeetY = stairEntryFeetY(roomFloor(currentRoom));
     } else if (destRoom && destPort) {
       const local = entryPoint(destRoom, destPort, 1.1);
       actor.x = local.x;
@@ -1440,86 +1414,34 @@ function takeLink(link: RoomLink, soft = false): void {
   });
 }
 
-/** 楼梯：不黑场，沿连续楼梯井真实上下移动，动画结束再交接房间状态。 */
-function beginStairClimb(link: RoomLink): void {
-  if (ended || fadeLock || climb) return;
-  const single: Route = {
-    steps: [link],
-    time: link.time,
-    risk: link.risk,
-    score: link.time + link.risk * 20,
-  };
-  // 先做一次通行校验，并结算这一段楼梯的体力与暴露。
-  const travel = travelRoute(def.building, single, actor, currentRoom);
-  if (!travel.ok) {
-    audio.cue('lock');
-    addLog('这条通道现在过不去，重新规划。', 'danger');
-    recalcRoutes();
-    return;
-  }
-  const fromLevel = roomFloor(currentRoom);
-  const toLevel = roomFloor(travel.roomId);
-  climb = {
-    toRoom: travel.roomId,
-    fromLevel,
-    toLevel,
-    fromX: actor.x,
-    fromZ: actor.z,
-    t: 0,
-    duration: 2.2,
-    travelTime: travel.time,
-    before: sampleRoom(roomOf(targetRoom())),
-    at: roomOf(targetRoom()).t,
-  };
-  audio.cue('stair');
-  addLog(toLevel > fromLevel ? '沿楼梯上行…' : '沿楼梯下行…', 'info');
-  interactButton?.classList.remove('show');
-}
-
-/** 楼梯动画走完：切换房间并在新楼层落位，衔接同一座楼梯井。 */
-function finishClimb(): void {
-  const active = climb;
-  if (!active) return;
-  climb = null;
-  climbFeetY = null;
-
-  currentRoom = active.toRoom;
-  if (currentRoom.startsWith('stair')) stairEnterAt = performance.now();
+/** 沿楼梯跨层：切到同一座楼梯井在目标楼层的房间，保持局部坐标与脚底高度。 */
+function finishStairFloor(delta: number): void {
+  const fromFloor = roomFloor(currentRoom);
+  const toFloor = fromFloor + delta;
+  if (toFloor < 0 || toFloor > 2) return;
+  const here = floorPlan?.byId[currentRoom];
+  const plan = buildFloorPlan(def.building, toFloor);
+  if (!here || !plan) return;
+  // 同一座楼梯在上下层的位置一致，按中心匹配。
+  const target = plan.rooms.find(
+    (room) =>
+      room.kind === 'stair' &&
+      Math.abs(room.center.x - here.center.x) < 0.01 &&
+      Math.abs(room.center.z - here.center.z) < 0.01
+  );
+  if (!target) return;
+  currentRoom = target.id;
   if (currentRoom === def.targetRoom) visitedTarget = true;
-  syncPanelTab();
-  // 落在本层楼梯口（与动画终点一致），不产生位置跳变。
-  actor.x = SHAFT_ANCHOR_X;
-  actor.z = stairAnchorZ(active.toLevel);
   floorKey = '';
   ensureFloorPlan();
-
-  const ticks = Math.max(
-    0,
-    Math.round(active.travelTime / FIXED_DT) - Math.round(active.duration / FIXED_DT)
-  );
-  for (let i = 0; i < ticks; i++) advanceWorld(FIXED_DT);
-
-  actions.push({
-    id: 'travel-' + ++actionSeq,
-    at: active.at,
-    action: 'travel:' + (ROUTE_STEP_LABEL.stair ?? 'stair'),
-    roomId: targetRoom(),
-    before: active.before,
-    after: sampleRoom(roomOf(targetRoom())),
-  });
-
-  addLog(
-    currentRoom.startsWith('stair')
-      ? `沿楼梯到达 ${roomDisplayName(currentRoom)}；从平台东侧的门进入楼层`
-      : `沿楼梯到达 ${roomDisplayName(currentRoom)}`,
-    'ok'
-  );
+  syncPanelTab();
   recalcRoutes();
   faceNextExit();
   syncResidents();
   refreshTools();
   updateHud();
   checkOutcome();
+  addLog(`沿楼梯到达 ${roomDisplayName(currentRoom)}`, 'ok');
 }
 
 /** 黑场 200ms 后换房间，遮住单房间渲染的切换。 */
@@ -1863,8 +1785,7 @@ function restoreFromSave(save: GameSave): void {
   crowd = save.households ? null : save.crowd ?? null;
   director = save.director;
   currentRoom = save.currentRoom;
-  climb = null;
-  climbFeetY = null;
+  stairFeetY = currentRoom.startsWith('stair') ? stairEntryFeetY(roomFloor(currentRoom)) : null;
   floorKey = '';
   // 存档没有记录“是否到过目标房间”；用位置与已救人数恢复完成状态。
   const rescuedSoFar = household
@@ -1995,8 +1916,6 @@ let autoIndex = 0;
 let autoWalk = false;
 /** 本帧是否由自动行走驱动，供镜头自动跟随。 */
 let autoFollowing = false;
-/** 进入楼梯间的时间；停留片刻后自动开始上下楼。 */
-let stairEnterAt = 0;
 /** 走进新房间后，等角色停下来再转向下一道门，避免按住方向键时被抢镜头。 */
 let pendingFace = false;
 let pendingFaceAt = 0;
@@ -2020,14 +1939,14 @@ function startAutoWalk(from: { x: number; z: number }, to: { x: number; z: numbe
 
 /** 画布轻点：地面直接走过去；点到门则走到门后。 */
 function handleCanvasPick(ndc: { x: number; y: number }): void {
-  if (!stage3d || ended || quizOpen || fadeLock || climb) return;
+  if (!stage3d || ended || quizOpen || fadeLock) return;
   ensureFloorPlan();
   if (!floorPlan) return;
   const hit = stage3d.pick(ndc);
   if (!hit || !hit.roomId) return;
   const room = floorPlan.byId[currentRoom];
   if (!room) return;
-  // 点在楼梯井/楼梯间：先走过去，到达后由 updateWorld 自动接管上楼。
+  // 点在楼梯井里也按地面点走过去，梯段高度由 moveOnStairs 接管。
   startAutoWalk(toGlobal(room, { x: actor.x, z: actor.z }), hit.point);
 }
 
@@ -2036,11 +1955,6 @@ function stepAutoWalk(dt: number): { x: number; z: number } | null {
   if (!autoWalk || !floorPlan) return null;
   if (autoIndex >= autoPath.length) {
     stopAutoWalk();
-    // 走到楼梯间且下一段就是楼梯：直接开始攀爬。
-    const link = nextLink();
-    if (link && link.kind === 'stair' && currentRoom.startsWith('stair')) {
-      beginStairClimb(link);
-    }
     return null;
   }
   const room = floorPlan.byId[currentRoom];
@@ -2087,52 +2001,51 @@ function updateWorld(dt: number): void {
     return;
   }
 
-  if (climb) {
-    // 楼梯动画期间锁住手动移动：角色沿楼梯井连续升降，相机跟随。
-    lastMove = null;
-    climb.t += dt;
-    const progress = Math.min(1, climb.t / climb.duration);
-    const pose = climbPose(climb.fromLevel, climb.toLevel, progress, climb.fromX, climb.fromZ);
-    actor.x = pose.x;
-    actor.z = pose.z;
-    climbFeetY = pose.y;
-    // 镜头与角色顺着当前梯段转向：东梯段向北，西梯段向南。
-    stage3d?.faceDirection(pose.dirX, pose.dirZ);
-    if (progress >= 1) finishClimb();
+  ensureFloorPlan();
+  // 任意房间都能自由走动；WASD 优先，没有输入时走点击路径。
+  const input = movement.vector();
+  if (input) {
+    stopAutoWalk();
+    lastMove = worldMove(input);
+  } else if (autoWalk) {
+    lastMove = stepAutoWalk(dt);
+    autoFollowing = lastMove !== null;
   } else {
-    ensureFloorPlan();
-    // 进入楼梯间后稍作停留就自动上下楼，不再要求按 E；点击路径走完时也走同一入口。
-    if (
-      !climb &&
-      !autoWalk &&
-      currentRoom.startsWith('stair') &&
-      performance.now() - stairEnterAt > 700
-    ) {
-      const stairLink = nextLink();
-      if (stairLink && stairLink.kind === 'stair') {
-        beginStairClimb(stairLink);
-        if (climb) {
-          lastMove = null;
-          return;
-        }
+    lastMove = null;
+    autoFollowing = false;
+  }
+
+  const room = floorPlan?.byId[currentRoom] ?? null;
+  const stairRoom = room !== null && room.kind === 'stair';
+  if (stage3d && floorPlan && room) {
+    if (stairRoom) {
+      const floor = roomFloor(currentRoom);
+      if (stairFeetY === null) stairFeetY = stairEntryFeetY(floor);
+      if (lastMove) {
+        const len = Math.hypot(lastMove.x, lastMove.z) || 1;
+        const step = actorSpeed(actor, 2.2) * dt;
+        const move = moveOnStairs(
+          { x: actor.x, z: actor.z },
+          {
+            x: actor.x + (lastMove.x / len) * step,
+            z: actor.z + (lastMove.z / len) * step,
+          },
+          floor,
+          stairFeetY,
+          0.26
+        );
+        actor.x = move.x;
+        actor.z = move.z;
+        stairFeetY = move.feetY;
+        if (move.floorDelta !== 0) finishStairFloor(move.floorDelta);
+      } else {
+        const surface = nearestStairSurface(actor.x, actor.z, floor, stairFeetY);
+        if (surface) stairFeetY = surface.y;
       }
-    }
-    // 任意房间都能自由走动；WASD 优先，没有输入时走点击路径。
-    const input = movement.vector();
-    if (input) {
-      stopAutoWalk();
-      lastMove = worldMove(input);
-    } else if (autoWalk) {
-      lastMove = stepAutoWalk(dt);
-      autoFollowing = lastMove !== null;
     } else {
-      lastMove = null;
-      autoFollowing = false;
-    }
-    if (stage3d && floorPlan) {
+      stairFeetY = null;
       if (lastMove) {
         // 同层连续移动：全局坐标 → 楼层碰撞 → 按目标房间决定是否换房。
-        const room = floorPlan.byId[currentRoom];
         const global = toGlobal(room, { x: actor.x, z: actor.z });
         const len = Math.hypot(lastMove.x, lastMove.z) || 1;
         // 室内步行速度略快于默认值，6m 房间约 2.7s 走完，减少拖沓感。
@@ -2165,14 +2078,15 @@ function updateWorld(dt: number): void {
           actor.z = local.z;
         }
       }
-    } else {
-      if (lastMove) {
-        moveActor(actor, lastMove.x, lastMove.z, dt, undefined, stage3d ? -0.6 : undefined);
-      }
-      if (stage3d) {
-        actor.x = Math.max(-2.7, Math.min(2.7, actor.x));
-        actor.z = Math.max(-2.7, Math.min(2.7, actor.z));
-      }
+    }
+  } else {
+    stairFeetY = null;
+    if (lastMove) {
+      moveActor(actor, lastMove.x, lastMove.z, dt, undefined, stage3d ? -0.6 : undefined);
+    }
+    if (stage3d) {
+      actor.x = Math.max(-2.7, Math.min(2.7, actor.x));
+      actor.z = Math.max(-2.7, Math.min(2.7, actor.z));
     }
   }
 
@@ -2185,8 +2099,7 @@ function updateWorld(dt: number): void {
   acc += dt;
   while (acc >= FIXED_DT) {
     advanceWorld(FIXED_DT);
-    // 楼梯段的暴露已由 travelRoute 结算，动画期间只推进火场时钟。
-    if (!climb) stepActor(actor, roomOf(currentRoom), FIXED_DT, lastMove !== null);
+    stepActor(actor, roomOf(currentRoom), FIXED_DT, lastMove !== null);
     acc -= FIXED_DT;
   }
   if (perfMode) perfStepMs += performance.now() - stepStart;
@@ -2223,7 +2136,7 @@ function renderWorld(dt: number): void {
       dt,
       moving: lastMove,
       markers,
-      feetY: climbFeetY ?? undefined,
+      feetY: stairFeetY ?? undefined,
       follow: autoFollowing,
       rooms: roomStates(),
     });
@@ -2391,6 +2304,7 @@ if (stage3d) {
     actor.x = local.x;
     actor.z = local.z;
   }
+  stairFeetY = currentRoom.startsWith('stair') ? stairEntryFeetY(roomFloor(currentRoom)) : null;
   floorPlan = plan;
   floorKey = `floor:${roomFloor(currentRoom)}`;
   stage3d.setFloor(plan, roomStates());

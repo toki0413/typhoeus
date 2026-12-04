@@ -1,5 +1,28 @@
 import * as THREE from 'three';
 import type { DoorPort, Side } from '../sim/spatial/floorLayout';
+import {
+  EAST_FLOOR_MIN,
+  EAST_LANE_X,
+  FLIGHT_MAX_Z,
+  FLIGHT_MIN_Z,
+  LANE_MAX_X,
+  LANE_MIN_X,
+  LANE_WIDTH,
+  SHAFT_ANCHOR_X,
+  SHAFT_ANCHOR_Z,
+  SHAFT_LEVEL_H,
+  SHAFT_LEVELS,
+  WEST_LANE_X,
+} from '../sim/spatial/stairGeometry';
+
+export {
+  EAST_LANE_X,
+  SHAFT_ANCHOR_X,
+  SHAFT_ANCHOR_Z,
+  SHAFT_LEVEL_H,
+  SHAFT_LEVELS,
+  WEST_LANE_X,
+};
 
 /**
  * 连续楼梯井：三层（F0/F1/F2）共用同一个 U 型楼梯空间。
@@ -9,108 +32,7 @@ import type { DoorPort, Side } from '../sim/spatial/floorLayout';
  * 不再把两段楼梯叠在同一位置，方向没有歧义。
  */
 
-export const SHAFT_LEVEL_H = 3;
-export const SHAFT_LEVELS = 3;
-/** 南侧休息平台中心：每层都在同一端进出。 */
-export const SHAFT_ANCHOR_X = -1.8;
-export const SHAFT_ANCHOR_Z = -2.4;
-/** 两条并排梯段的中心 x。 */
-export const EAST_LANE_X = -1.2;
-export const WEST_LANE_X = -2.4;
-
-/** 每层的楼梯口都在南平台，保留旧签名供调用方使用。 */
-export function stairAnchorZ(_level: number): number {
-  return SHAFT_ANCHOR_Z;
-}
-
-export interface ClimbPose {
-  x: number;
-  z: number;
-  y: number;
-  /** 当前梯段方向，供镜头顺着楼梯转。 */
-  dirX: number;
-  dirZ: number;
-}
-
-interface PathPoint {
-  x: number;
-  z: number;
-  y: number;
-}
-
-const FLIGHT_MIN_Z = -1.9;
-const FLIGHT_MAX_Z = 1.9;
 const LANDING_Z = 2.4;
-
-/** U 型攀爬折线：南平台 → 东/西梯段 → 北半平台 → 另一条梯段 → 对面南平台。 */
-function climbPath(
-  fromLevel: number,
-  toLevel: number,
-  startX: number,
-  startZ: number
-): PathPoint[] {
-  const fromY = fromLevel * SHAFT_LEVEL_H;
-  const up = toLevel > fromLevel;
-  const firstX = up ? EAST_LANE_X : WEST_LANE_X;
-  const secondX = up ? WEST_LANE_X : EAST_LANE_X;
-  const midY = fromY + (up ? 1.5 : -1.5);
-  const endY = fromY + (up ? SHAFT_LEVEL_H : -SHAFT_LEVEL_H);
-  return [
-    { x: startX, z: startZ, y: fromY },
-    { x: firstX, z: SHAFT_ANCHOR_Z, y: fromY },
-    { x: firstX, z: FLIGHT_MAX_Z, y: midY },
-    { x: secondX, z: LANDING_Z, y: midY },
-    { x: secondX, z: FLIGHT_MIN_Z, y: endY },
-    { x: secondX, z: SHAFT_ANCHOR_Z, y: endY },
-    { x: SHAFT_ANCHOR_X, z: SHAFT_ANCHOR_Z, y: endY },
-  ];
-}
-
-/** 从 fromLevel 沿 U 型楼梯走到 toLevel 的插值位置；t 为 0..1。 */
-export function climbPose(
-  fromLevel: number,
-  toLevel: number,
-  t: number,
-  startX = SHAFT_ANCHOR_X,
-  startZ = SHAFT_ANCHOR_Z
-): ClimbPose {
-  const p = Math.min(1, Math.max(0, t));
-  const eased = p * p * (3 - 2 * p);
-  const points = climbPath(fromLevel, toLevel, startX, startZ);
-  const lengths: number[] = [];
-  let total = 0;
-  for (let i = 1; i < points.length; i++) {
-    const length = Math.hypot(
-      points[i].x - points[i - 1].x,
-      points[i].z - points[i - 1].z,
-      points[i].y - points[i - 1].y
-    );
-    lengths.push(length);
-    total += length;
-  }
-  let remaining = eased * total;
-  for (let i = 0; i < lengths.length; i++) {
-    const a = points[i];
-    const b = points[i + 1];
-    const length = lengths[i];
-    if (remaining <= length || i === lengths.length - 1) {
-      const ratio = length > 1e-6 ? Math.min(1, remaining / length) : 1;
-      const dx = b.x - a.x;
-      const dz = b.z - a.z;
-      const horizontal = Math.hypot(dx, dz) || 1;
-      return {
-        x: a.x + dx * ratio,
-        y: a.y + (b.y - a.y) * ratio,
-        z: a.z + dz * ratio,
-        dirX: dx / horizontal,
-        dirZ: dz / horizontal,
-      };
-    }
-    remaining -= length;
-  }
-  const last = points[points.length - 1];
-  return { x: last.x, z: last.z, y: last.y, dirX: 0, dirZ: -1 };
-}
 
 export interface StairShaft {
   group: THREE.Group;
@@ -123,10 +45,6 @@ export interface StairShaft {
 }
 
 const HALF = 3.1;
-const LANE_WIDTH = 1.0;
-const LANE_MIN_X = -2.9;
-const LANE_MAX_X = -0.7;
-const EAST_FLOOR_MIN = -0.7;
 const WALL_LENGTH = HALF * 2 + 0.2;
 
 interface SideSpec {

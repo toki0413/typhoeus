@@ -118,6 +118,8 @@ export interface ThirdPersonStage {
   setDoors(openIds: string[]): void;
   /** 画布点击拾取：地面点、房间与门。 */
   pick(ndc: { x: number; y: number }): PickResult | null;
+  /** 世界点投影到页面坐标，供调试与自动化验证。 */
+  project(x: number, y: number, z: number): { x: number; y: number; visible: boolean };
   debug(): ThirdPersonDebug;
 }
 
@@ -997,8 +999,8 @@ export function createThirdPersonStage(
       const horizontal = Math.hypot(desired.x - px, desired.z - pz);
       if (horizontal < 1.1) desired.y += (1.1 - horizontal) * 1.2;
     }
-    // 楼梯井上方 3m 就是下一层楼板，镜头不能抬到楼板上面去。
-    const ceiling = inStairRoom() ? baseY + SHAFT_LEVEL_H - 0.3 : baseY + WALL_H + 2.6;
+    // 楼梯井上方 3m 就是下一层楼板，镜头不能抬到楼板上面去（按楼层高度，不按脚底）。
+    const ceiling = inStairRoom() ? floorY + SHAFT_LEVEL_H - 0.3 : baseY + WALL_H + 2.6;
     desired.y = clamp(desired.y, baseY + 0.75, ceiling);
 
     // 只平滑相机位置；视线每帧直接锁定角色当前位置。
@@ -1241,6 +1243,22 @@ export function createThirdPersonStage(
     yaw = heading + Math.PI;
   }
 
+  /** 世界点投影到页面坐标（客户端像素），供调试与自动化点击。 */
+  function project(
+    worldX: number,
+    worldY: number,
+    worldZ: number
+  ): { x: number; y: number; visible: boolean } {
+    camera.updateMatrixWorld();
+    const point = new THREE.Vector3(worldX, worldY, worldZ).project(camera);
+    const rect = canvas.getBoundingClientRect();
+    return {
+      x: rect.left + ((point.x + 1) / 2) * rect.width,
+      y: rect.top + ((1 - point.y) / 2) * rect.height,
+      visible: point.z < 1,
+    };
+  }
+
   /** 画布点击：优先拾取门板，否则把射线落到本层地面上。 */
   function pick(ndc: { x: number; y: number }): PickResult | null {
     if (!floorPlan) return null;
@@ -1305,6 +1323,7 @@ export function createThirdPersonStage(
     setRoom,
     setDoors,
     pick,
+    project,
     debug,
   };
 }
