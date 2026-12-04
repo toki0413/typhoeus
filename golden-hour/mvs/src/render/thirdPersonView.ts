@@ -1027,18 +1027,23 @@ export function createThirdPersonStage(
       const inward = new THREE.Vector3(roomCenter.x - px, 0, roomCenter.z - pz);
       if (inward.lengthSq() < 0.01) inward.set(-dir.x, 0, -dir.z);
       inward.normalize();
-      desired.set(
-        look.x + inward.x * 0.7,
-        Math.max(look.y + 2.0, baseY + WALL_H + 0.5),
-        look.z + inward.z * 0.7
-      );
+      if (inStairRoom()) {
+        // 楼梯井窄，抬太高会变成俯视；只略高于视线，并多向内让一点。
+        desired.set(look.x + inward.x * 0.95, look.y + 1.05, look.z + inward.z * 0.95);
+      } else {
+        desired.set(
+          look.x + inward.x * 0.7,
+          Math.max(look.y + 2.0, baseY + WALL_H + 0.5),
+          look.z + inward.z * 0.7
+        );
+      }
     } else {
       desired = look.clone().addScaledVector(dir, allowed);
       const horizontal = Math.hypot(desired.x - px, desired.z - pz);
       if (horizontal < 1.1) desired.y += (1.1 - horizontal) * 1.2;
     }
-    // 楼梯井上方 3m 就是下一层楼板，镜头不能抬到楼板上面去（按楼层高度，不按脚底）。
-    const ceiling = inStairRoom() ? floorY + SHAFT_LEVEL_H - 0.3 : baseY + WALL_H + 2.6;
+    // 镜头最多抬到脚底上方约一层，避免穿进上一层的楼板。
+    const ceiling = inStairRoom() ? baseY + SHAFT_LEVEL_H - 0.3 : baseY + WALL_H + 2.6;
     desired.y = clamp(desired.y, baseY + 0.75, ceiling);
 
     // 抬高/内移后的位置再打一次弹簧臂，避免镜头落进梯段或扶手。
