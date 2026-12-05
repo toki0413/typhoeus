@@ -6,6 +6,7 @@ import {
   nearestEscorted,
   nearestResident,
   sceneActionsAvailable,
+  selectSprayTarget,
   type SceneResident,
 } from '../src/app/sceneActions';
 
@@ -85,11 +86,51 @@ describe('sceneActions spray ticks', () => {
     expect(first.ticks).toBe(0);
     const second = consumeSprayTicks(first.rest, 0.1);
     expect(second.ticks).toBe(1);
-    expect(second.rest).toBeCloseTo(0.04);
+    expect(second.rest).toBeCloseTo(0.08);
   });
 
   it('卡顿时最多补 3 次，避免一次喷射爆发', () => {
     expect(consumeSprayTicks(0.4, 0.25).ticks).toBe(3);
+  });
+});
+
+describe('selectSprayTarget', () => {
+  const cells = [
+    { x: 0, y: 0, fire: 0.8 },
+    { x: 1, y: 0, fire: 0.4 },
+    { x: 0, y: 2, fire: 0.9 },
+  ];
+  const toWorld = (cell: { x: number; y: number }) => ({ x: cell.x, z: cell.y });
+
+  it('优先选择角色前方的火，而不是身后更大的火', () => {
+    const target = selectSprayTarget(cells, { x: 0, z: 1 }, { x: 0, z: -1 }, toWorld);
+    expect(target).toMatchObject({ x: 0, y: 0 });
+  });
+
+  it('贴身火允许大角度自救，远处身后火不选', () => {
+    const target = selectSprayTarget(
+      [{ x: 0, y: 0, fire: 0.8 }],
+      { x: 0, z: 0.8 },
+      { x: 0, z: -1 },
+      toWorld
+    );
+    expect(target).not.toBeNull();
+    const behind = selectSprayTarget(
+      [{ x: 0, y: 4, fire: 0.8 }],
+      { x: 0, z: 1 },
+      { x: 0, z: -1 },
+      toWorld
+    );
+    expect(behind).toBeNull();
+  });
+
+  it('忽略已熄灭和超过射程的火', () => {
+    expect(
+      selectSprayTarget([{ x: 0, y: 0, fire: 0 }], { x: 0, z: 0 }, { x: 0, z: 1 }, toWorld)
+    ).toBeNull();
+    expect(
+      selectSprayTarget([{ x: 0, y: 9, fire: 0.8 }], { x: 0, z: 0 }, { x: 0, z: 1 }, toWorld)
+    ).toBeNull();
   });
 });
 

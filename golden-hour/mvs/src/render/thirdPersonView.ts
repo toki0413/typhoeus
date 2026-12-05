@@ -9,6 +9,7 @@ import { createFloorWorld, type FloorWorld } from './floorWorld';
 import { roomAt } from '../sim/spatial/floorLayout';
 import { smokeBand } from './smokeField';
 import { createStairShaft, SHAFT_LEVEL_H } from './stairShaft';
+import { walkCycleRate } from '../app/movementFeel';
 
 /**
  * 建筑页的第三人称 3D 视图：整层房间一次性建成实景，当前房间叠加火、烟、
@@ -53,6 +54,10 @@ export interface ThirdPersonSceneAction {
   spraying: boolean;
   agent: 'water' | 'dryPowder';
   target: { x: number; y: number } | null;
+  /** 火格的世界坐标；由主入口按当前楼层换算，避免楼梯间重复加房间中心。 */
+  targetWorld?: { x: number; y: number; z: number } | null;
+  /** 命中火格时的脉冲，用于水柱末端亮斑。 */
+  hitPulse?: number;
   residents: ThirdPersonSceneResident[];
   rescueProgress?: number;
 }
@@ -130,6 +135,10 @@ export interface ThirdPersonStage {
   dispose(): void;
   /** 相机水平朝向（弧度）。移动输入据此旋转到世界方向。 */
   cameraYaw(): number;
+  /** 角色当前朝向（弧度），供场景喷射选点。 */
+  actorHeading(): number;
+  /** 移动层直接设置目标朝向；渲染层做角度阻尼。 */
+  faceHeading(target: number, dt: number): void;
   /** 让角色朝向 (dx,dz)，镜头转到角色身后；进入房间或开始上楼时用。 */
   faceDirection(dx: number, dz: number): void;
   /** 设置当前房间的补给点；同 id 重复设置不会重建几何。 */
@@ -881,8 +890,18 @@ export function createThirdPersonStage(
   });
   const powderCloud = new THREE.Mesh(new THREE.SphereGeometry(0.42, 10, 8), powderMaterial);
   sprayRoot.add(powderCloud);
+  const hitMaterial = new THREE.MeshBasicMaterial({
+    color: 0xdff4ff,
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+  });
+  const hitGlow = new THREE.Mesh(new THREE.SphereGeometry(0.22, 10, 8), hitMaterial);
+  sprayRoot.add(hitGlow);
   sprayRoot.visible = false;
   let sprayVisualAmount = 0;
+  let sprayAim = new THREE.Vector3();
+  let hitPulseVisual = 0;
 
   // —— 连续楼梯井：按房间 id 复用，三层共用同一空间 ——
   const shaftRoot = new THREE.Group();
@@ -895,6 +914,7 @@ export function createThirdPersonStage(
   let currentClip = '';
   let disposed = false;
   let heading = Math.PI / 2;
+  let headingTarget: number | null = null;
   let walkPhase = 0;
   let stance: Stance = 'upright';
   let eye = STANCE_EYE.upright;
@@ -1429,13 +1449,20 @@ export function createThirdPersonStage(
     lastActorZ = pz;
     playerRoot.position.set(px, groundY, pz);
     // 瞬移/跨房间或镜头重置时，角色朝向镜头正前方，避免面对墙。
-    if (snap) heading = yaw + Math.PI;
+    if (snap) {
+      heading = yaw + Math.PI;
+      headingTarget = null;
+    }
     if (input.moving) {
-      heading = dampAngle(heading, Math.atan2(input.moving.x, input.moving.z), 12, dt);
+      const moveHeading = Math.atan2(input.moving.x, input.moving.z);
+      headingTarget = moveHeading;
+      heading = dampAngle(heading, moveHeading, 16, dt);
       // 点击自动行走时镜头缓慢回到身后；手动拖拽后 0.7s 内不抢镜头。
       if (input.follow && !dragging && performance.now() - lastLookAt > 700) {
         yaw = dampAngle(yaw, heading + Math.PI, 2.4, dt);
       }
+    } else if (headingTarget !== null) {
+      heading = dampAngle(heading, headingTarget, 16, dt);
     }
     playerRoot.rotation.y = heading;
 
@@ -1449,15 +1476,15 @@ export function createThirdPersonStage(
     bodyPivot.position.y += ((stance === 'crawl' ? 0.06 : 0) - bodyPivot.position.y) * stanceBlend;
     eye += (STANCE_EYE[stance] - eye) * stanceBlend;
 
-    const walking = Boolean(input.moving);
+    const walking = Math.min(1, Math.hypot(input.moving?.x ?? 0, input.moving?.z ?? 0));
     if (model) {
-      playClip(walking ? 'Walk' : 'Idle');
-      model.mixer.update(dt);
+      playClip(walking > 0.04 ? 'Walk' : 'Idle');
+      model.mixer.update(dt * (0.55 + walking * 0.75));
     } else {
-      walkPhase += dt * (walking ? 9 : 0);
-      const bob = walking ? Math.abs(Math.sin(walkPhase)) * 0.05 : 0;
-      fallback.position.y = bob;
-      fallback.rotation.z = walking ? Math.sin(walkPhase) * 0.04 : 0;
+      walkPhase += dt * (walking > 0.02 ? walkCycleRate(walking) : 0);
+      const bob = walking > 0.02 ? Math.abs(Math.sin(walkPhase)) * 0.045 * walking : 0;
+      fallback.position.y += (bob - fallback.position.y) * (1 - Math.exp(-14 * dt));
+      fallback.rotation.z = walking > 0.02 ? Math.sin(walkPhase) * 0.035 * walking : 0;
     }
 
     // 居民：按状态摆放；昏迷/死亡躺倒。
@@ -1512,14 +1539,19 @@ export function createThirdPersonStage(
       escortHead.position.set(0, 1.28, 0);
     }
 
-    sprayVisualAmount += (((action.spraying ? 1 : 0) - sprayVisualAmount) * (1 - Math.exp(-14 * dt)));
+    sprayVisualAmount += (((action.spraying ? 1 : 0) - sprayVisualAmount) * (1 - Math.exp(-16 * dt)));
+    hitPulseVisual = Math.max(0, hitPulseVisual - dt * 4.5);
+    if ((action.hitPulse ?? 0) > 0.5) hitPulseVisual = 1;
     sprayRoot.visible = sprayVisualAmount > 0.03 && Boolean(action.target);
     if (!action.target) return;
-    const tx = roomCenter.x + (action.target.x + 0.5) * CELL_SIZE - ROOM / 2;
-    const tz = roomCenter.z + (action.target.y + 0.5) * CELL_SIZE - ROOM / 2;
-    const start = new THREE.Vector3(px, groundY + 1.15, pz);
-    const end = new THREE.Vector3(tx, groundY + 0.75, tz);
-    const direction = end.clone().sub(start);
+    const tx = action.targetWorld?.x ?? roomCenter.x + (action.target.x + 0.5) * CELL_SIZE - ROOM / 2;
+    const tz = action.targetWorld?.z ?? roomCenter.z + (action.target.y + 0.5) * CELL_SIZE - ROOM / 2;
+    const targetY = action.targetWorld?.y ?? groundY + 0.62;
+    const start = new THREE.Vector3(px, groundY + 1.12, pz);
+    const wantedEnd = new THREE.Vector3(tx, targetY - 0.18, tz);
+    if (sprayAim.lengthSq() < 0.01) sprayAim.copy(wantedEnd);
+    sprayAim.lerp(wantedEnd, 1 - Math.exp(-22 * dt));
+    const direction = sprayAim.clone().sub(start);
     const length = Math.max(0.2, direction.length());
     sprayRoot.position.copy(start);
     sprayRoot.quaternion.setFromUnitVectors(
@@ -1534,6 +1566,10 @@ export function createThirdPersonStage(
     powderCloud.position.y = length;
     powderCloud.scale.setScalar(0.8 + Math.sin(performance.now() * 0.02) * 0.08);
     powderMaterial.opacity = 0.3 * sprayVisualAmount;
+    hitGlow.position.y = length;
+    hitGlow.visible = hitPulseVisual > 0.02;
+    hitGlow.scale.setScalar(0.7 + hitPulseVisual * 0.8);
+    hitMaterial.opacity = 0.4 * hitPulseVisual * sprayVisualAmount;
   }
 
   /** 当前是否站在楼梯间（楼梯井代替房间细节）。 */
@@ -1687,6 +1723,11 @@ export function createThirdPersonStage(
     resize,
     dispose,
     cameraYaw: () => yaw,
+    actorHeading: () => heading,
+    faceHeading(target: number, dt: number) {
+      headingTarget = target;
+      if (dt <= 0) heading = target;
+    },
     faceDirection,
     setProps,
     setFloor,

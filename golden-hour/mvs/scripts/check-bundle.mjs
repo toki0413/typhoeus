@@ -19,7 +19,7 @@ if (!existsSync(dist)) {
 
 const CSS_BUDGET = 24 * 1024;
 // 建筑页包含完整教学与无障碍结构；场景动作浮层增加少量内联样式。
-const HTML_BUDGET = 18.5 * 1024;
+const HTML_BUDGET = 19 * 1024;
 const MEDIA_BUDGET = 2.6 * 1024 * 1024;
 
 const gzipSize = (path) => gzipSync(readFileSync(path)).length;

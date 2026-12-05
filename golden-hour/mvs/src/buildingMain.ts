@@ -1,4 +1,5 @@
 import { clamp01, cellAt, computeBackdraftRisk, roomSummary, type RoomState } from './sim/spatial/fields';
+import { smoothMoveVelocity, type MoveVector } from './app/movementFeel';
 import { FIXED_DT } from './sim/spatial/spread';
 import { createActor, actorSpeed, moveActor, stepActor } from './sim/spatial/actor';
 import {
@@ -44,7 +45,7 @@ import {
   type GameSave,
 } from './app/save';
 import { compareRuns, scoreRun, type RunResult } from './eval/score';
-import { createToolLoadout, consumeTool, toolAvailable, type CarryLoadout } from './sim/interaction/tools';
+import { createToolLoadout, consumeTool, toolAvailable, CARRY_CONDITION_FACTOR, type CarryLoadout } from './sim/interaction/tools';
 import { executeVerb } from './sim/interaction/multiSolution';
 import { spray } from './sim/spatial/verbs';
 import {
@@ -57,6 +58,7 @@ import {
   nearestEscorted,
   nearestResident,
   sceneActionsAvailable,
+  selectSprayTarget,
   type RescueProgress,
   type RescueTarget,
   type SceneTool,
@@ -709,6 +711,12 @@ let sprayLogAt = 0;
 let rescueProgress: RescueProgress | null = null;
 let rescueHold = false;
 let sceneHint = '';
+let moveVelocity: MoveVector = { x: 0, z: 0 };
+let actorHeading: number | null = null;
+let sprayTarget: { x: number; y: number } | null = null;
+let sprayTargetWorld: { x: number; y: number; z: number } | null = null;
+let sprayHitPulse = 0;
+let sprayTargetScreen: { x: number; y: number; visible: boolean } | null = null;
 
 function sceneCanAct(): boolean {
   return sceneActionsAvailable({
@@ -719,38 +727,22 @@ function sceneCanAct(): boolean {
   });
 }
 
-/** 选择角色面前最近的明火格；没有明火时退回最热格，用于冷却/蒸汽反馈。 */
+/** 选择角色朝向附近的明火格；贴身火允许大角度自救。 */
 function frontFireCell(room: RoomState): { x: number; y: number } | null {
-  const heading = stage3d ? stage3d.cameraYaw() : 0;
-  const fx = Math.sin(heading);
-  const fz = Math.cos(heading);
-  let best: { x: number; y: number; score: number } | null = null;
+  const heading = stage3d ? stage3d.actorHeading() : actorHeading ?? 0;
+  const cells = [];
   for (let y = 0; y < room.config.rows; y++) {
     for (let x = 0; x < room.config.cols; x++) {
       const cell = cellAt(room, x, y);
-      if (cell.fire <= 0.02) continue;
-      const wx = (x + 0.5) * 0.75 - 3;
-      const wz = (y + 0.5) * 0.75 - 3;
-      const dx = wx - actor.x;
-      const dz = wz - actor.z;
-      const dist = Math.hypot(dx, dz);
-      if (dist > 4.6) continue;
-      const alignment = dist > 0.01 ? (dx * fx + dz * fz) / dist : 1;
-      if (alignment < 0.15) continue;
-      const score = alignment * 2 - dist * 0.12 + cell.fire;
-      if (!best || score > best.score) best = { x, y, score };
+      cells.push({ x, y, fire: cell.fire });
     }
   }
-  if (best) return { x: best.x, y: best.y };
-  let fallback: { x: number; y: number; fire: number } | null = null;
-  for (let y = 0; y < room.config.rows; y++) {
-    for (let x = 0; x < room.config.cols; x++) {
-      const fire = cellAt(room, x, y).fire;
-      if (fire <= 0.02) continue;
-      if (!fallback || fire > fallback.fire) fallback = { x, y, fire };
-    }
-  }
-  return fallback ? { x: fallback.x, y: fallback.y } : null;
+  return selectSprayTarget(
+    cells,
+    actor,
+    { x: Math.sin(heading), z: Math.cos(heading) },
+    (cell) => ({ x: (cell.x + 0.5) * 0.75 - 3, z: (cell.y + 0.5) * 0.75 - 3 })
+  );
 }
 
 function stopSceneActions(): void {
@@ -758,6 +750,9 @@ function stopSceneActions(): void {
   rescueHold = false;
   rescueProgress = null;
   sprayAccumulator = 0;
+  sprayTarget = null;
+  sprayTargetWorld = null;
+  sprayTargetScreen = null;
 }
 
 /** 每帧由移动更新调用；返回 true 时本帧禁止移动（救援引导/背起中）。 */
@@ -811,8 +806,30 @@ function updateSceneActions(dt: number): boolean {
     return false;
   }
   const targetCell = frontFireCell(room);
+  sprayTarget = targetCell;
+  sprayTargetWorld = null;
+  sprayTargetScreen = null;
+  if (targetCell && floorPlan) {
+    const wx = (targetCell.x + 0.5) * 0.75 - 3;
+    const wz = (targetCell.y + 0.5) * 0.75 - 3;
+    const roomPlan = floorPlan.byId[currentRoom];
+    if (roomPlan) {
+      const global = toGlobal(roomPlan, { x: wx, z: wz });
+      sprayTargetWorld = { x: global.x, y: (stairFeetY ?? 0) + 0.8, z: global.z };
+      sprayTargetScreen = stage3d
+        ? stage3d.project(global.x, sprayTargetWorld.y, global.z)
+        : null;
+    }
+  }
+  if (targetCell && stage3d && Math.hypot(lastMove?.x ?? 0, lastMove?.z ?? 0) < 0.08) {
+    const wx = (targetCell.x + 0.5) * 0.75 - 3;
+    const wz = (targetCell.y + 0.5) * 0.75 - 3;
+    const aimHeading = Math.atan2(wx - actor.x, wz - actor.z);
+    actorHeading = aimHeading;
+    stage3d.faceHeading(aimHeading, dt);
+  }
   if (!targetCell) {
-    sceneHint = '面前没有明火';
+    sceneHint = '面前没有明火，转向火源';
     return false;
   }
   if (dt <= 0) return false;
@@ -820,6 +837,7 @@ function updateSceneActions(dt: number): boolean {
   sprayAccumulator = ticking.rest;
   if (ticking.ticks > 0) {
     const agent = toolId === 'hose' ? 'water' : 'dryPowder';
+    const conditionFactor = CARRY_CONDITION_FACTOR[loadout[toolId].condition] ?? 1;
     const perTickCharge = SPRAY_CHARGE_PER_SECOND * SPRAY_TICK_SECONDS;
     let applied = 0;
     const wetNonA = room.cells.some((cell) => cell.fire > 0 && cell.fireClass !== 'A');
@@ -827,12 +845,13 @@ function updateSceneActions(dt: number): boolean {
       if (!consumeTool(loadout, toolId, perTickCharge)) break;
       const result = spray(room, agent, targetCell.x, targetCell.y, {
         radius: SPRAY_RADIUS,
-        amount: SPRAY_AMOUNT_PER_TICK,
+        amount: SPRAY_AMOUNT_PER_TICK * conditionFactor,
         free: true,
       });
       applied += result.effect;
     }
-    if (applied <= 0.0001) sceneHint = '这里没有可压制的火源';
+    if (applied > 0.0001) sprayHitPulse = 1;
+    if (applied <= 0.0001) sceneHint = '这个距离喷不到，再靠近一点';
     const now = performance.now();
     if (now - sprayLogAt > 1600) {
       sprayLogAt = now;
@@ -1552,6 +1571,19 @@ function updateInteract(): void {
   if (toolBadge) {
     const charge = Math.round((scene.tool === 'hose' ? loadout.hose.charge : loadout.extinguisher.charge) * 100);
     toolBadge.textContent = sceneHint || `${scene.tool === 'hose' ? '水枪 · 2' : '灭火器 · 1'} · ${charge}%`;
+  }
+  const reticle = document.getElementById('scene-reticle');
+  if (reticle) {
+    const showReticle = scene.spraying || spraying;
+    const point = sprayTargetScreen;
+    reticle.style.display = showReticle && point?.visible ? 'block' : 'none';
+    if (point) {
+      reticle.style.left = `${point.x}px`;
+      reticle.style.top = `${point.y}px`;
+    }
+    reticle.classList.toggle('hit', sprayHitPulse > 0.2);
+    reticle.classList.toggle('no-target', !sprayTarget);
+    sprayHitPulse = Math.max(0, sprayHitPulse - 0.08);
   }
 
   let label: string | null = null;
@@ -2330,12 +2362,23 @@ function updateWorld(dt: number): void {
   const input = rescueLocked ? null : movement.vector();
   if (input) {
     stopAutoWalk();
-    lastMove = worldMove(input);
+    const desired = worldMove(input);
+    moveVelocity = smoothMoveVelocity(moveVelocity, desired, dt);
+    lastMove = { x: moveVelocity.x, z: moveVelocity.z };
+    const speed = Math.hypot(lastMove.x, lastMove.z);
+    if (speed > 0.02) {
+      const targetHeading = Math.atan2(lastMove.x, lastMove.z);
+      actorHeading = targetHeading;
+      if (stage3d) stage3d.faceHeading(targetHeading, dt);
+    }
   } else if (!rescueLocked && autoWalk) {
-    lastMove = stepAutoWalk(dt);
+    const autoDirection = stepAutoWalk(dt);
+    moveVelocity = smoothMoveVelocity(moveVelocity, autoDirection, dt);
+    lastMove = autoDirection ? { x: moveVelocity.x, z: moveVelocity.z } : null;
     autoFollowing = lastMove !== null;
   } else {
-    lastMove = null;
+    moveVelocity = smoothMoveVelocity(moveVelocity, null, dt);
+    lastMove = moveVelocity;
     autoFollowing = false;
   }
 
@@ -2347,7 +2390,8 @@ function updateWorld(dt: number): void {
       if (stairFeetY === null) stairFeetY = stairEntryFeetY(floor);
       if (lastMove) {
         const len = Math.hypot(lastMove.x, lastMove.z) || 1;
-        const step = actorSpeed(actor, 2.2) * dt;
+        const speedScale = Math.min(1, len);
+        const step = actorSpeed(actor, 2.2) * dt * speedScale;
         const move = moveOnStairs(
           { x: actor.x, z: actor.z },
           {
@@ -2372,8 +2416,8 @@ function updateWorld(dt: number): void {
         // 同层连续移动：全局坐标 → 楼层碰撞 → 按目标房间决定是否换房。
         const global = toGlobal(room, { x: actor.x, z: actor.z });
         const len = Math.hypot(lastMove.x, lastMove.z) || 1;
-        // 室内步行速度略快于默认值，6m 房间约 2.7s 走完，减少拖沓感。
-        const step = actorSpeed(actor, 2.2) * dt;
+        // 速度向量长度表示加减速程度；归一化只用于方向。
+        const step = actorSpeed(actor, 2.2) * dt * Math.min(1, len);
         const target = {
           x: global.x + (lastMove.x / len) * step,
           z: global.z + (lastMove.z / len) * step,
@@ -2406,7 +2450,8 @@ function updateWorld(dt: number): void {
   } else {
     stairFeetY = null;
     if (lastMove) {
-      moveActor(actor, lastMove.x, lastMove.z, dt, undefined, stage3d ? -0.6 : undefined);
+      const speedScale = Math.min(1, Math.hypot(lastMove.x, lastMove.z));
+      moveActor(actor, lastMove.x, lastMove.z, dt * speedScale, undefined, stage3d ? -0.6 : undefined);
     }
     if (stage3d) {
       actor.x = Math.max(-2.7, Math.min(2.7, actor.x));
@@ -2470,7 +2515,9 @@ function renderWorld(dt: number): void {
       sceneAction: {
         spraying: sceneActionState().spraying,
         agent: sceneTool === 'hose' ? 'water' : 'dryPowder',
-        target: frontFireCell(roomOf(currentRoom)),
+        target: sprayTarget,
+        targetWorld: sprayTargetWorld,
+        hitPulse: sprayHitPulse,
         residents: (activeCrowd()?.residents ?? []).map((resident) => ({
           id: resident.id,
           x: resident.x,

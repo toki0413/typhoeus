@@ -31,12 +31,56 @@ export const SCENE_RESCUE_REACH = 1.35;
 export const SCENE_RESCUE_SECONDS = { lead: 3, carry: 4 } as const;
 
 /** 持续喷射的结算频率；每次只作用一个小格，避免一次范围伤害过大。 */
-export const SPRAY_TICK_SECONDS = 0.16;
-export const SPRAY_CHARGE_PER_SECOND = 0.018;
-export const SPRAY_AMOUNT_PER_TICK = 0.028;
+export const SPRAY_TICK_SECONDS = 0.12;
+export const SPRAY_CHARGE_PER_SECOND = 0.02;
+export const SPRAY_AMOUNT_PER_TICK = 0.034;
 
 /** 每 tick 对最近火源使用半径 1，只压制附近一小片。 */
 export const SPRAY_RADIUS = 1;
+
+export interface FireCellLike {
+  x: number;
+  y: number;
+  fire: number;
+}
+
+export interface WorldPoint {
+  x: number;
+  z: number;
+}
+
+/**
+ * 软瞄准：优先角色朝向约 ±75° 内的火；贴身火允许大角度，避免被墙挡住时无法自救。
+ * 不再从全房间随机选一个“最远/最大”的火。
+ */
+export function selectSprayTarget(
+  cells: readonly FireCellLike[],
+  actor: WorldPoint,
+  forward: WorldPoint,
+  toWorld: (cell: FireCellLike) => WorldPoint,
+  maxDistance = 4.6
+): FireCellLike | null {
+  const forwardLength = Math.hypot(forward.x, forward.z);
+  if (forwardLength <= 1e-6) return null;
+  const fx = forward.x / forwardLength;
+  const fz = forward.z / forwardLength;
+  let best: { cell: FireCellLike; score: number } | null = null;
+
+  for (const cell of cells) {
+    if (cell.fire <= 0.02) continue;
+    const world = toWorld(cell);
+    const dx = world.x - actor.x;
+    const dz = world.z - actor.z;
+    const distance = Math.hypot(dx, dz);
+    if (distance > maxDistance) continue;
+    const alignment = distance > 0.001 ? (dx * fx + dz * fz) / distance : 1;
+    const closeEmergency = distance <= 1.6 && alignment > -0.35;
+    if (alignment < 0.25 && !closeEmergency) continue;
+    const score = alignment * 2.2 - distance * 0.1 + cell.fire + (closeEmergency ? 0.35 : 0);
+    if (!best || score > best.score) best = { cell, score };
+  }
+  return best?.cell ?? null;
+}
 
 export function nearestResident(
   residents: readonly SceneResident[],

@@ -1453,6 +1453,18 @@
         color: var(--muted); font: 600 11px/1.3 var(--sans);
       }
       #scene-tool.show { display: block; }
+      #scene-reticle {
+        position: fixed; z-index: 7; display: none; width: 30px; height: 30px;
+        margin: -15px 0 0 -15px; border: 1px solid rgba(190,225,245,.8);
+        border-radius: 50%; pointer-events: none; box-shadow: 0 0 0 1px rgba(0,0,0,.35);
+      }
+      #scene-reticle::before, #scene-reticle::after {
+        content: ""; position: absolute; background: rgba(220,240,250,.9);
+      }
+      #scene-reticle::before { left: 50%; top: -5px; width: 1px; height: 7px; }
+      #scene-reticle::after { top: 50%; left: -5px; height: 1px; width: 7px; }
+      #scene-reticle.hit { border-color: #fff; transform: scale(1.18); }
+      #scene-reticle.no-target { border-color: rgba(229,181,103,.55); }
       @media (pointer: coarse) {
         body.can-move #scene-spray.show { display: block; }
         #scene-spray { width: 68px; height: 68px; right: 18px; bottom: 104px; }
@@ -1583,6 +1595,7 @@
     </button>
     <button id="scene-spray" type="button" aria-label="按住喷射灭火剂">按住喷射</button>
     <div id="scene-tool">干粉灭火器 · 1</div>
+    <div id="scene-reticle" aria-hidden="true"></div>
     <div id="scene-fade" aria-hidden="true"></div>
 
     <section class="panel" id="hint" hidden>
