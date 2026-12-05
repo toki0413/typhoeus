@@ -18,6 +18,7 @@
     "report:learning": "node scripts/learning-report.mjs",
     "verify": "npm run verify:visual && npm run verify:audio",
     "e2e": "node scripts/e2e-check.mjs",
+    "verify:stairs": "node scripts/stair-camera-check.mjs",
     "preview": "vite preview --host 0.0.0.0 --port 4174"
   },
   "dependencies": {
