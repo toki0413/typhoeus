@@ -38,6 +38,25 @@ export interface ThirdPersonActor {
   downed?: boolean;
 }
 
+export interface ThirdPersonSceneResident {
+  id: string;
+  x: number;
+  z: number;
+  escorted: boolean;
+  carried: boolean;
+  rescued: boolean;
+  dead: boolean;
+  mood: string;
+}
+
+export interface ThirdPersonSceneAction {
+  spraying: boolean;
+  agent: 'water' | 'dryPowder';
+  target: { x: number; y: number } | null;
+  residents: ThirdPersonSceneResident[];
+  rescueProgress?: number;
+}
+
 export interface ThirdPersonSyncInput {
   room: RoomState;
   actor: ThirdPersonActor;
@@ -53,6 +72,8 @@ export interface ThirdPersonSyncInput {
   follow?: boolean;
   /** 本层所有房间的模拟状态；用于邻房火场实时上色。 */
   rooms?: Record<string, RoomState>;
+  /** 场景内直接动作：喷射、救援进度与居民跟随/背负。 */
+  sceneAction?: ThirdPersonSceneAction;
 }
 
 /** 点击拾取结果：地面点、所在房间，或点中的门。 */
@@ -97,6 +118,9 @@ export interface ThirdPersonDebug {
   /** 当前房间与它的全局中心。 */
   room: string | null;
   center: { x: number; z: number };
+  /** 场景动作调试状态。 */
+  spraying: boolean;
+  rescueProgress: number;
 }
 
 export interface ThirdPersonStage {
@@ -805,7 +829,7 @@ export function createThirdPersonStage(
   playerRoot.add(blobShadow);
 
   // —— 居民：最多 4 个胶囊，按状态着色 ——
-  const residentMeshes = Array.from({ length: 4 }, () => {
+  const residentMeshes = Array.from({ length: 8 }, () => {
     const material = new THREE.MeshStandardMaterial({
       color: 0x6fbf9a,
       roughness: 0.85,
@@ -816,6 +840,49 @@ export function createThirdPersonStage(
     roomGroup.add(mesh);
     return mesh;
   });
+
+  // —— 场景内救援：已带离居民跟随/背负，不占普通居民标记槽位 ——
+  const escortRoot = new THREE.Group();
+  scene.add(escortRoot);
+  const escortBody = new THREE.Mesh(
+    new THREE.CapsuleGeometry(0.19, 0.58, 6, 10),
+    new THREE.MeshStandardMaterial({ color: 0xd08a63, roughness: 0.88 })
+  );
+  escortBody.position.y = 0.72;
+  escortBody.castShadow = true;
+  escortRoot.add(escortBody);
+  const escortHead = new THREE.Mesh(
+    new THREE.SphereGeometry(0.17, 12, 10),
+    new THREE.MeshStandardMaterial({ color: 0xe0b08c, roughness: 0.8 })
+  );
+  escortHead.position.y = 1.28;
+  escortRoot.add(escortHead);
+  escortRoot.visible = false;
+
+  // —— 持续喷射：一条细水柱或一团干粉雾 ——
+  const sprayRoot = new THREE.Group();
+  scene.add(sprayRoot);
+  const sprayMaterial = new THREE.MeshBasicMaterial({
+    color: 0xa9d8f2,
+    transparent: true,
+    opacity: 0.55,
+    depthWrite: false,
+  });
+  const sprayStream = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.025, 0.055, 1, 8, 1, true),
+    sprayMaterial
+  );
+  sprayRoot.add(sprayStream);
+  const powderMaterial = new THREE.MeshBasicMaterial({
+    color: 0xe4e0d2,
+    transparent: true,
+    opacity: 0.34,
+    depthWrite: false,
+  });
+  const powderCloud = new THREE.Mesh(new THREE.SphereGeometry(0.42, 10, 8), powderMaterial);
+  sprayRoot.add(powderCloud);
+  sprayRoot.visible = false;
+  let sprayVisualAmount = 0;
 
   // —— 连续楼梯井：按房间 id 复用，三层共用同一空间 ——
   const shaftRoot = new THREE.Group();
@@ -917,6 +984,7 @@ export function createThirdPersonStage(
   let pressY = 0;
   let pressAt = 0;
   let pressMoved = false;
+  let pressButton = 0;
 
   function pointerSpan(): number {
     const values = [...pointers.values()];
@@ -926,6 +994,7 @@ export function createThirdPersonStage(
 
   function onPointerDown(event: PointerEvent): void {
     if (event.target !== canvas) return;
+    pressButton = event.button;
     pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
     try {
       canvas.setPointerCapture(event.pointerId);
@@ -957,7 +1026,7 @@ export function createThirdPersonStage(
       }
       return;
     }
-    if (!dragging) return;
+    if (!dragging || pressButton === 0 && event.pointerType === 'mouse') return;
     const dx = event.clientX - lastPointerX;
     const dy = event.clientY - lastPointerY;
     lastPointerX = event.clientX;
@@ -973,8 +1042,9 @@ export function createThirdPersonStage(
     pinchSpan = 0;
     if (pointers.size === 0) {
       dragging = false;
-      // 轻点（没有拖动）视为一次地面/门拾取；拖动仍是环视。
-      if (event.type === 'pointerup' && !pressMoved && performance.now() - pressAt < 450 && options.onPick) {
+      // 鼠标左键留给持续喷射，右键拖动环视；触屏轻点仍可走路。
+      const clickToMove = event.pointerType !== 'mouse';
+      if (clickToMove && event.type === 'pointerup' && !pressMoved && performance.now() - pressAt < 450 && options.onPick) {
         const rect = canvas.getBoundingClientRect();
         options.onPick({
           x: ((event.clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1,
@@ -999,6 +1069,7 @@ export function createThirdPersonStage(
   canvas.addEventListener('pointerup', onPointerEnd);
   canvas.addEventListener('pointercancel', onPointerEnd);
   canvas.addEventListener('wheel', onWheel, { passive: false });
+  canvas.addEventListener('contextmenu', (event) => event.preventDefault());
 
   function resize(): void {
     const width = canvas.clientWidth || window.innerWidth;
@@ -1405,7 +1476,64 @@ export function createThirdPersonStage(
       (mesh.material as THREE.MeshStandardMaterial).color.setHex(MARKER_COLORS[marker.state]);
     }
 
+    updateSceneActionVisuals(input.sceneAction, px, pz, groundY, dt);
     updateCamera(px, pz, dt, snap, eye, groundY);
+  }
+
+  function updateSceneActionVisuals(
+    action: ThirdPersonSceneAction | undefined,
+    px: number,
+    pz: number,
+    groundY: number,
+    dt: number
+  ): void {
+    if (!action) {
+      escortRoot.visible = false;
+      sprayRoot.visible = false;
+      return;
+    }
+    const follower = action.residents.find(
+      (item) => item.escorted && !item.rescued && !item.dead
+    );
+    escortRoot.visible = Boolean(follower);
+    if (follower) {
+      // 逻辑层的 escorted 不再自行移动；视图用跟随位置保证居民跟在身后。
+      const followDistance = 1.75;
+      const side = 0.85;
+      const tx = px + Math.cos(heading) * -followDistance + Math.sin(heading) * side;
+      const tz = pz + Math.sin(heading) * -followDistance + Math.cos(heading) * side;
+      const blend = 1 - Math.exp(-8 * dt);
+      if (escortRoot.position.lengthSq() < 0.01) escortRoot.position.set(tx, groundY, tz);
+      escortRoot.position.x += (tx - escortRoot.position.x) * blend;
+      escortRoot.position.z += (tz - escortRoot.position.z) * blend;
+      escortRoot.position.y = groundY;
+      escortRoot.rotation.set(0, heading, 0);
+      escortBody.rotation.x = 0;
+      escortHead.position.set(0, 1.28, 0);
+    }
+
+    sprayVisualAmount += (((action.spraying ? 1 : 0) - sprayVisualAmount) * (1 - Math.exp(-14 * dt)));
+    sprayRoot.visible = sprayVisualAmount > 0.03 && Boolean(action.target);
+    if (!action.target) return;
+    const tx = roomCenter.x + (action.target.x + 0.5) * CELL_SIZE - ROOM / 2;
+    const tz = roomCenter.z + (action.target.y + 0.5) * CELL_SIZE - ROOM / 2;
+    const start = new THREE.Vector3(px, groundY + 1.15, pz);
+    const end = new THREE.Vector3(tx, groundY + 0.75, tz);
+    const direction = end.clone().sub(start);
+    const length = Math.max(0.2, direction.length());
+    sprayRoot.position.copy(start);
+    sprayRoot.quaternion.setFromUnitVectors(
+      new THREE.Vector3(0, 1, 0),
+      direction.clone().normalize()
+    );
+    sprayStream.visible = action.agent === 'water';
+    powderCloud.visible = action.agent === 'dryPowder';
+    sprayStream.scale.set(1, length, 1);
+    sprayStream.position.y = length / 2;
+    sprayMaterial.opacity = 0.5 * sprayVisualAmount;
+    powderCloud.position.y = length;
+    powderCloud.scale.setScalar(0.8 + Math.sin(performance.now() * 0.02) * 0.08);
+    powderMaterial.opacity = 0.3 * sprayVisualAmount;
   }
 
   /** 当前是否站在楼梯间（楼梯井代替房间细节）。 */
@@ -1472,6 +1600,8 @@ export function createThirdPersonStage(
       feetY,
       room: currentRoomId,
       center: { x: roomCenter.x, z: roomCenter.z },
+      spraying: sprayVisualAmount > 0.5,
+      rescueProgress: 0,
     };
   }
 

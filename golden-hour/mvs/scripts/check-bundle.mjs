@@ -18,8 +18,8 @@ if (!existsSync(dist)) {
 }
 
 const CSS_BUDGET = 24 * 1024;
-// 建筑页改为顶部状态条 + 分页面板，内联样式与结构增加约 2 KB gzip。
-const HTML_BUDGET = 18 * 1024;
+// 建筑页包含完整教学与无障碍结构；场景动作浮层增加少量内联样式。
+const HTML_BUDGET = 18.5 * 1024;
 const MEDIA_BUDGET = 2.6 * 1024 * 1024;
 
 const gzipSize = (path) => gzipSync(readFileSync(path)).length;

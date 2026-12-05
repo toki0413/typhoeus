@@ -1,4 +1,4 @@
-import { clamp01, computeBackdraftRisk, roomSummary, type RoomState } from './sim/spatial/fields';
+import { clamp01, cellAt, computeBackdraftRisk, roomSummary, type RoomState } from './sim/spatial/fields';
 import { FIXED_DT } from './sim/spatial/spread';
 import { createActor, actorSpeed, moveActor, stepActor } from './sim/spatial/actor';
 import {
@@ -12,6 +12,8 @@ import {
   escortResident,
   rescueResident,
   stepCrowd,
+  ZONE_EXIT,
+  CONFIRM_RADIUS,
   type CrowdState,
   type RescueVerb,
 } from './sim/agents/crowd';
@@ -42,8 +44,23 @@ import {
   type GameSave,
 } from './app/save';
 import { compareRuns, scoreRun, type RunResult } from './eval/score';
-import { createToolLoadout, type CarryLoadout } from './sim/interaction/tools';
+import { createToolLoadout, consumeTool, toolAvailable, type CarryLoadout } from './sim/interaction/tools';
 import { executeVerb } from './sim/interaction/multiSolution';
+import { spray } from './sim/spatial/verbs';
+import {
+  SPRAY_AMOUNT_PER_TICK,
+  SPRAY_CHARGE_PER_SECOND,
+  SPRAY_RADIUS,
+  SPRAY_TICK_SECONDS,
+  advanceRescueProgress,
+  consumeSprayTicks,
+  nearestEscorted,
+  nearestResident,
+  sceneActionsAvailable,
+  type RescueProgress,
+  type RescueTarget,
+  type SceneTool,
+} from './app/sceneActions';
 import {
   createDirector,
   COLLAPSE_SECONDS,
@@ -64,7 +81,7 @@ import type { RoomLink } from './sim/spatial/rooms';
 import { travelRoute } from './sim/nav/travel';
 import { createBuildingView } from './render/buildingView';
 import { createThirdPersonStage, type ThirdPersonStage } from './render/thirdPersonView';
-import { residentMarkers, residentVisualState } from './render/residents';
+import { residentMarkers, residentVisualState, type ResidentVisualState } from './render/residents';
 import { installDiagnostics } from './app/diagnostics';
 import { createMovementInput } from './app/buildingInput';
 import { createBuildingAudio } from './audio/buildingAudio';
@@ -121,7 +138,9 @@ const diag = installDiagnostics(window);
 
 const canvas = document.getElementById('building-canvas') as HTMLCanvasElement;
 /** 优先 3D 第三人称；WebGL 不可用时回退到 2D 娃娃屋视图。 */
-const stage3d = createThirdPersonStage(canvas, { onPick: handleCanvasPick });
+const stage3d = createThirdPersonStage(canvas, {
+  onPick: handleCanvasPick,
+});
 const view2d = stage3d ? null : createBuildingView(canvas);
 document.body.dataset.stage = stage3d ? '3d' : '2d';
 if (stage3d) document.body.classList.add('stage-3d');
@@ -577,14 +596,98 @@ function syncPanelTab(): void {
 const movement = createMovementInput(window, document, (key) => {
   // 课前测打开时不响应路线快捷键。
   if (quizOpen) return;
-  if (key === '1') takeRoute(0);
-  if (key === '2') takeRoute(1);
-  if (key === '3') takeRoute(2);
+  if (key === '1') {
+    sceneTool = 'extinguisher';
+    addLog('已切换：干粉灭火器。按住 F 或场景喷射键。');
+  }
+  if (key === '2') {
+    sceneTool = 'hose';
+    addLog('已切换：水枪。按住 F 或场景喷射键。');
+  }
+  if (key === '3') takeRoute(0);
   if (key === 'r') recalcRoutes();
-  if (key === 'e') interact();
+  if (key === 'e') {
+    if (!startSceneRescue()) interact();
+  }
   if (key === 'c') cycleStance();
   if (key === 'm') toggleSound();
 });
+
+/** 按下 E：附近有居民/待交接者时进入按住救援；否则走原来的门交互。 */
+function startSceneRescue(): boolean {
+  if (!sceneCanAct()) return false;
+  const crowdNow = activeCrowd();
+  const residents = crowdNow?.residents ?? [];
+  const target = nearestResident(
+    residents.map((resident) => ({ ...resident, discovered: findResident(resident, actor) })),
+    actor
+  );
+  const escorted = household
+    ? nearestEscorted(residents, actor, ZONE_EXIT, CONFIRM_RADIUS)
+    : null;
+  if (!target && !escorted) return false;
+  rescueHold = true;
+  rescueProgress = null;
+  stopAutoWalk();
+  if (escorted && !target) handleConfirm(escorted.id);
+  return true;
+}
+
+window.addEventListener('keydown', (event) => {
+  if (event.repeat || quizOpen || event.ctrlKey || event.metaKey || event.altKey) return;
+  if (event.code === 'KeyF') {
+    spraying = true;
+    stopAutoWalk();
+  }
+});
+// 鼠标左键按住喷射；右键拖动视角。 pointerdown 在画布阶段开启，避免点击 UI 误喷。
+canvas.addEventListener('mousedown', (event) => {
+  if (event.button === 0 && sceneCanAct()) {
+    spraying = true;
+    stopAutoWalk();
+  }
+});
+window.addEventListener('mouseup', (event) => {
+  if (event.button === 0) spraying = false;
+});
+window.addEventListener('keyup', (event) => {
+  if (event.code === 'KeyF') spraying = false;
+  if (event.code === 'KeyE') {
+    rescueHold = false;
+    rescueProgress = null;
+  }
+});
+window.addEventListener('blur', stopSceneActions);
+
+const sprayButton = document.getElementById('scene-spray') as HTMLButtonElement | null;
+if (sprayButton) {
+  const start = (event: Event): void => {
+    event.preventDefault();
+    spraying = true;
+    stopAutoWalk();
+  };
+  const end = (): void => {
+    spraying = false;
+  };
+  sprayButton.addEventListener('pointerdown', start);
+  sprayButton.addEventListener('pointerup', end);
+  sprayButton.addEventListener('pointercancel', end);
+  sprayButton.addEventListener('pointerleave', end);
+}
+
+const rescueButton = document.getElementById('scene-rescue') as HTMLButtonElement | null;
+if (rescueButton) {
+  rescueButton.addEventListener('pointerdown', (event) => {
+    event.preventDefault();
+    if (!startSceneRescue()) interact();
+  });
+  const end = (): void => {
+    rescueHold = false;
+  };
+  rescueButton.addEventListener('pointerup', end);
+  rescueButton.addEventListener('pointercancel', end);
+  rescueButton.addEventListener('pointerleave', end);
+}
 
 function addLog(text: string, kind: 'info' | 'ok' | 'danger' = 'info'): void {
   logs = [{ text, kind }, ...logs].slice(0, 6);
@@ -597,6 +700,189 @@ function addLog(text: string, kind: 'info' | 'ok' | 'danger' = 'info'): void {
 const cinemaCaption = document.getElementById('cinema-caption');
 const cinemaIntro = document.getElementById('cinema-intro');
 let captionTimer = 0;
+
+// —— 场景内直接动作：按住喷射、靠近居民后持续救援 ——
+let sceneTool: SceneTool = 'extinguisher';
+let spraying = false;
+let sprayAccumulator = 0;
+let sprayLogAt = 0;
+let rescueProgress: RescueProgress | null = null;
+let rescueHold = false;
+let sceneHint = '';
+
+function sceneCanAct(): boolean {
+  return sceneActionsAvailable({
+    active: !ended,
+    inTargetRoom: currentRoom === targetRoom(),
+    quizOpen,
+    fadeLocked: fadeLock,
+  });
+}
+
+/** 选择角色面前最近的明火格；没有明火时退回最热格，用于冷却/蒸汽反馈。 */
+function frontFireCell(room: RoomState): { x: number; y: number } | null {
+  const heading = stage3d ? stage3d.cameraYaw() : 0;
+  const fx = Math.sin(heading);
+  const fz = Math.cos(heading);
+  let best: { x: number; y: number; score: number } | null = null;
+  for (let y = 0; y < room.config.rows; y++) {
+    for (let x = 0; x < room.config.cols; x++) {
+      const cell = cellAt(room, x, y);
+      if (cell.fire <= 0.02) continue;
+      const wx = (x + 0.5) * 0.75 - 3;
+      const wz = (y + 0.5) * 0.75 - 3;
+      const dx = wx - actor.x;
+      const dz = wz - actor.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist > 4.6) continue;
+      const alignment = dist > 0.01 ? (dx * fx + dz * fz) / dist : 1;
+      if (alignment < 0.15) continue;
+      const score = alignment * 2 - dist * 0.12 + cell.fire;
+      if (!best || score > best.score) best = { x, y, score };
+    }
+  }
+  if (best) return { x: best.x, y: best.y };
+  let fallback: { x: number; y: number; fire: number } | null = null;
+  for (let y = 0; y < room.config.rows; y++) {
+    for (let x = 0; x < room.config.cols; x++) {
+      const fire = cellAt(room, x, y).fire;
+      if (fire <= 0.02) continue;
+      if (!fallback || fire > fallback.fire) fallback = { x, y, fire };
+    }
+  }
+  return fallback ? { x: fallback.x, y: fallback.y } : null;
+}
+
+function stopSceneActions(): void {
+  spraying = false;
+  rescueHold = false;
+  rescueProgress = null;
+  sprayAccumulator = 0;
+}
+
+/** 每帧由移动更新调用；返回 true 时本帧禁止移动（救援引导/背起中）。 */
+function updateSceneActions(dt: number): boolean {
+  if (!sceneCanAct()) {
+    stopSceneActions();
+    return false;
+  }
+  const crowdNow = activeCrowd();
+  const residents = crowdNow?.residents ?? [];
+  const target = nearestResident(
+    residents.map((resident) => ({ ...resident, discovered: findResident(resident, actor) })),
+    actor
+  );
+  const escorted = household
+    ? nearestEscorted(residents, actor, ZONE_EXIT, CONFIRM_RADIUS)
+    : null;
+
+  if (rescueHold && target) {
+    const next = advanceRescueProgress(rescueProgress, target, dt);
+    rescueProgress = next.progress;
+    if (next.completed) {
+      rescueHold = false;
+      rescueProgress = null;
+      handleRescue(target.id, target.verb);
+    }
+    return true;
+  }
+  if (rescueHold && escorted) {
+    rescueHold = false;
+    handleConfirm(escorted.id);
+    return false;
+  }
+  if (rescueHold && !target) {
+    rescueHold = false;
+    rescueProgress = null;
+  }
+  if (!rescueHold) rescueProgress = null;
+
+  if (!spraying) {
+    sprayAccumulator = 0;
+    sceneHint = '';
+    return false;
+  }
+  sceneHint = '';
+  const room = roomOf(currentRoom);
+  const toolId: 'hose' | 'extinguisher' = sceneTool;
+  if (!toolAvailable(loadout, toolId)) {
+    spraying = false;
+    sceneHint = toolId === 'hose' ? '水带已用尽' : '灭火器已用尽';
+    return false;
+  }
+  const targetCell = frontFireCell(room);
+  if (!targetCell) {
+    sceneHint = '面前没有明火';
+    return false;
+  }
+  if (dt <= 0) return false;
+  const ticking = consumeSprayTicks(sprayAccumulator, dt);
+  sprayAccumulator = ticking.rest;
+  if (ticking.ticks > 0) {
+    const agent = toolId === 'hose' ? 'water' : 'dryPowder';
+    const perTickCharge = SPRAY_CHARGE_PER_SECOND * SPRAY_TICK_SECONDS;
+    let applied = 0;
+    const wetNonA = room.cells.some((cell) => cell.fire > 0 && cell.fireClass !== 'A');
+    for (let i = 0; i < ticking.ticks; i++) {
+      if (!consumeTool(loadout, toolId, perTickCharge)) break;
+      const result = spray(room, agent, targetCell.x, targetCell.y, {
+        radius: SPRAY_RADIUS,
+        amount: SPRAY_AMOUNT_PER_TICK,
+        free: true,
+      });
+      applied += result.effect;
+    }
+    if (applied <= 0.0001) sceneHint = '这里没有可压制的火源';
+    const now = performance.now();
+    if (now - sprayLogAt > 1600) {
+      sprayLogAt = now;
+      actions.push({
+        id: 'scene-spray-' + ++actionSeq,
+        at: room.t,
+        action: toolId === 'hose' ? 'tool:fire-water' : 'tool:fire-powder',
+        roomId: currentRoom,
+        before: sampleRoom(room),
+        after: sampleRoom(room),
+      });
+      const verbId = toolId === 'hose' ? 'fire-water' : 'fire-powder';
+      toolUses[verbId] = (toolUses[verbId] ?? 0) + 1;
+      if (toolId === 'hose' && wetNonA) wrongAgent += 1;
+    }
+    refreshTools();
+    updateHud();
+  }
+  return false;
+}
+
+/** 供场景提示使用：当前可救援对象、交接对象或持续动作进度。 */
+function sceneActionState(): {
+  resident: RescueTarget | null;
+  escorted: boolean;
+  progress: RescueProgress | null;
+  spraying: boolean;
+  tool: SceneTool;
+  hint: string;
+} {
+  const crowdNow = activeCrowd();
+  const residents = crowdNow?.residents ?? [];
+  return {
+    resident: sceneCanAct()
+      ? nearestResident(
+          residents.map((item) => ({ ...item, discovered: findResident(item, actor) })),
+          actor
+        )
+      : null,
+    escorted: Boolean(
+      household &&
+        sceneCanAct() &&
+        nearestEscorted(residents, actor, ZONE_EXIT, CONFIRM_RADIUS)
+    ),
+    progress: rescueProgress,
+    spraying: spraying && sceneCanAct(),
+    tool: sceneTool,
+    hint: sceneHint,
+  };
+}
 
 function showCinemaCaption(speaker: string, text: string): void {
   if (!cinemaCaption) return;
@@ -1230,6 +1516,43 @@ function updateInteract(): void {
   ensureFloorPlan();
   const link = quizOpen || ended || fadeLock ? null : nextLink();
   if (!interactButton) return;
+
+  // 居民交互优先于门提示；按住 E 的进度由独立胶囊按钮显示。
+  const scene = sceneActionState();
+  const sceneRescue = document.getElementById('scene-rescue');
+  const sceneRescueLabel = document.getElementById('scene-rescue-label');
+  const sceneRescueProgress = document.getElementById('scene-rescue-progress') as HTMLProgressElement | null;
+  if (sceneRescue && sceneRescueLabel) {
+    const show = Boolean(scene.resident || scene.escorted || scene.progress);
+    sceneRescue.classList.toggle('show', show);
+    sceneRescue.setAttribute('aria-hidden', String(!show));
+    if (scene.progress) {
+      sceneRescueLabel.textContent = scene.progress.verb === 'carry' ? '背起中…' : '扶起中…';
+      if (sceneRescueProgress) {
+        sceneRescueProgress.hidden = false;
+        sceneRescueProgress.max = 1;
+        sceneRescueProgress.value = clamp01(scene.progress.elapsed / scene.progress.duration);
+      }
+    } else {
+      sceneRescueLabel.textContent = scene.escorted
+        ? '确认送达'
+        : scene.resident?.verb === 'carry'
+          ? `背起居民 · E`
+          : `引导居民 · E`;
+      if (sceneRescueProgress) sceneRescueProgress.hidden = true;
+    }
+  }
+
+  const sprayButton = document.getElementById('scene-spray');
+  const toolBadge = document.getElementById('scene-tool');
+  const canSpray = sceneCanAct() && currentRoom === targetRoom();
+  sprayButton?.classList.toggle('show', canSpray);
+  sprayButton?.classList.toggle('active', scene.spraying);
+  toolBadge?.classList.toggle('show', canSpray);
+  if (toolBadge) {
+    const charge = Math.round((scene.tool === 'hose' ? loadout.hose.charge : loadout.extinguisher.charge) * 100);
+    toolBadge.textContent = sceneHint || `${scene.tool === 'hose' ? '水枪 · 2' : '灭火器 · 1'} · ${charge}%`;
+  }
 
   let label: string | null = null;
   // 同层门/窗：用平面上的真实门洞判断远近。
@@ -2002,12 +2325,13 @@ function updateWorld(dt: number): void {
   }
 
   ensureFloorPlan();
-  // 任意房间都能自由走动；WASD 优先，没有输入时走点击路径。
-  const input = movement.vector();
+  const rescueLocked = updateSceneActions(dt);
+  // 救援引导/背起过程中锁住移动；喷射仍可微调站位。
+  const input = rescueLocked ? null : movement.vector();
   if (input) {
     stopAutoWalk();
     lastMove = worldMove(input);
-  } else if (autoWalk) {
+  } else if (!rescueLocked && autoWalk) {
     lastMove = stepAutoWalk(dt);
     autoFollowing = lastMove !== null;
   } else {
@@ -2125,7 +2449,11 @@ function renderWorld(dt: number): void {
         : residentMarkers(crowd ? crowd.residents : [], actor)
     )
       .filter((marker) => marker.roomId === currentRoom)
-      .map((marker) => ({ x: marker.x, z: marker.z, state: marker.state }));
+      .map((marker) => {
+        const source = activeCrowd()?.residents.find((item) => item.id === marker.id);
+        return source?.escorted ? null : { x: marker.x, z: marker.z, state: marker.state };
+      })
+      .filter((marker): marker is { x: number; z: number; state: ResidentVisualState } => marker !== null);
     ensureFloorPlan();
     stage3d.setProps(
       currentProps().map((prop) => ({ ...prop, used: usedProps.has(prop.id) }))
@@ -2139,6 +2467,22 @@ function renderWorld(dt: number): void {
       feetY: stairFeetY ?? undefined,
       follow: autoFollowing,
       rooms: roomStates(),
+      sceneAction: {
+        spraying: sceneActionState().spraying,
+        agent: sceneTool === 'hose' ? 'water' : 'dryPowder',
+        target: frontFireCell(roomOf(currentRoom)),
+        residents: (activeCrowd()?.residents ?? []).map((resident) => ({
+          id: resident.id,
+          x: resident.x,
+          z: resident.z,
+          escorted: resident.escorted,
+          carried: resident.carried,
+          rescued: resident.rescued,
+          dead: resident.dead,
+          mood: resident.mood,
+        })),
+        rescueProgress: rescueProgress ? rescueProgress.elapsed / rescueProgress.duration : 0,
+      },
     });
     stage3d.render();
     updateInteract();
