@@ -34,10 +34,19 @@ describe('建筑主循环', () => {
     expect(h.queue).toHaveLength(1);
   });
 
-  it('超长间隔按最大步长截断', () => {
+  it('超长间隔最多补推进 1 秒，避免后台回来一次跳太久', () => {
+    const h = harness(0);
+    h.queue.shift()!(5000);
+    expect(h.updates.reduce((sum, dt) => sum + dt, 0)).toBeCloseTo(1, 6);
+  });
+
+  it('低帧率长帧拆成不超过 0.1 秒的小步，避免移动跨点或漏碰撞', () => {
     const h = harness(0);
     h.queue.shift()!(1000);
-    expect(h.updates[0]).toBe(0.25);
+    expect(h.updates.length).toBeGreaterThan(1);
+    expect(Math.max(...h.updates)).toBeLessThanOrEqual(0.1);
+    expect(h.updates.reduce((sum, dt) => sum + dt, 0)).toBeCloseTo(1, 6);
+    expect(h.renders).toHaveLength(1);
   });
 
   it('HUD 按约 10Hz 节流', () => {

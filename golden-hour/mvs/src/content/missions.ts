@@ -108,7 +108,7 @@ export const MISSIONS: MissionDefinition[] = [
     label: '202 有人',
     subtitle: '经典两层 · 先判断再破门',
     layoutId: 'classic',
-    brief: '202 客厅有人被困，烟从门缝往外压。先到门口判断，再决定是否破门。',
+    brief: '202 客厅有人被困，烟从门缝往外压。先判断烟气与门温；正门受阻时可破拆侧墙或寻找消防梯。',
     pressureHint: '烟热会随开门与风向上涨，留意门缝和呼吸。',
     beats: [
       {

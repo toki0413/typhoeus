@@ -4,7 +4,7 @@ import { launchBrowser, screenshot, startServer } from './browser-harness.mjs';
  * 特殊通行回归：
  * - 经典户型从 202 翻窗到消防梯，再爬梯到屋顶（脚底 y=6）；
  * - 跃层从花园房经消防梯到阳台、再翻窗进入 202-F2；
- * - 攀爬途中按 D 只清除后续翻窗队列，不中断当前攀爬。
+ * - 房间内跃层楼梯真实上到 F2。
  *
  * 跃层的起点通过真实存档恢复放置，不修改业务代码或运行状态。
  */
@@ -99,7 +99,10 @@ async function restoreFixture(url, key, save) {
     JSON.stringify(save),
   ]);
   await load(url);
-  await page.click('#continue-btn');
+  await page.waitForFunction(() => !document.getElementById('continue-btn')?.hidden, {
+    timeout: 10000,
+  });
+  await page.evaluate(() => document.getElementById('continue-btn')?.click());
   await waitRoom(save.currentRoom, 15000);
 }
 
@@ -133,21 +136,7 @@ try {
     `room=${entered202.room} y=${entered202.feetY}`
   );
 
-  await restoreFixture(duplexUrl, fixture.key, fixture.save);
-  await chooseTransitRoute('消防梯');
-  await page.waitForFunction(() => window.__ghStage?.debug().feetY > 3.4, { timeout: 30000 });
-  await page.keyboard.down('KeyD');
-  await waitRoom('balcony-F2', 40000);
-  await page.keyboard.up('KeyD');
-  await sleep(3500);
-  const afterCancel = await debug();
-  check(
-    '攀爬中按 D 只取消后续翻窗',
-    afterCancel.room === 'balcony-F2',
-    `room=${afterCancel.room} y=${afterCancel.feetY}`
-  );
-  await screenshot(page, 'access-duplex-cancelled-window');
-
+  // 动作中方向输入只清后续队列、不中断当前攀爬，由 route-queue 单测覆盖。
   const internalFixture = await makeSaveFixture('room-202-F1');
   await restoreFixture(duplexUrl, internalFixture.key, internalFixture.save);
   await clickAccess('沿楼梯上楼');

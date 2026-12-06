@@ -1349,6 +1349,9 @@ export function createThirdPersonStage(
   function sync(input: ThirdPersonSyncInput): void {
     const { room, actor, markers } = input;
     const dt = clamp(input.dt, 0, 0.1);
+    // 主循环已按小步推进逻辑，但渲染每帧只调用一次。相机阻尼若也截到
+    // 0.1s，软件渲染的长帧会让镜头迟迟无法绕开墙体；使用真实帧时间。
+    const cameraDt = clamp(input.dt, 0, 1);
     // 楼层细节与外壳在所属楼层高度；爬楼梯时用输入的脚底世界高度。
     const groundY = input.feetY ?? floorY;
     feetY = groundY;
@@ -1504,7 +1507,7 @@ export function createThirdPersonStage(
     }
 
     updateSceneActionVisuals(input.sceneAction, px, pz, groundY, dt);
-    updateCamera(px, pz, dt, snap, eye, groundY);
+    updateCamera(px, pz, cameraDt, snap, eye, groundY);
   }
 
   function updateSceneActionVisuals(

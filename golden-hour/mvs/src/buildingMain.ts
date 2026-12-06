@@ -129,6 +129,7 @@ import {
   ZONE_STATUS_TEXT,
   confirmReasonText,
   rescueReasonText,
+  routeInteractionHint,
   windText,
 } from './app/buildingText';
 import {
@@ -138,6 +139,7 @@ import {
 } from './app/buildingOutcome';
 import { createHudView, updateHud as paintHud } from './app/buildingHud';
 import { startBuildingFrame, type FrameHandle } from './app/buildingFrame';
+import { routeQueueAfterMovement } from './app/routeQueue';
 import { openQuiz } from './app/learningPanel';
 import type { QuizResult } from './app/learningQuiz';
 import { missionProgress } from './app/missionObjectives';
@@ -370,6 +372,8 @@ let pendingTransitLink: RoomLink | null = null;
 let activePathLinkId: string | null = null;
 let transitAction: TransitAction | null = null;
 let stairWalk: StairWalk | null = null;
+/** 点击“去门口”后要自动交接的居民；不写入存档。 */
+let pendingConfirmId: string | null = null;
 /** 翻窗/爬梯/破拆时的世界脚底高度；普通地面与楼梯分别使用 null/stairFeetY。 */
 let accessFeetY: number | null = null;
 
@@ -460,6 +464,8 @@ function openDoor(port: DoorPort): void {
 
 /** 走进邻房：不黑场，换房间并写一条行走因果记录。 */
 function finishWalk(link: RoomLink, destId: string, local: { x: number; z: number }): void {
+  // 换房后不能继续执行上一个房间的“去门口确认”。
+  pendingConfirmId = null;
   // 队列可能在换房过程中被手动输入清掉；只延续进入破拆口前捕获的队列。
   const breachQueued = link.kind === 'breach' && routeQueue.length > 0;
   const at = roomOf(targetRoom()).t;
@@ -989,16 +995,23 @@ function roomOf(id: string) {
   return def.building.rooms[id].room;
 }
 
+/** 内部居民 id 不直接展示；同一房间内按生成顺序称为被困者 A/B。 */
+function residentDisplayName(resident: { id: string }): string {
+  const crowd = activeCrowd();
+  const index = crowd?.residents.findIndex((item) => item.id === resident.id) ?? -1;
+  return `被困者 ${String.fromCharCode(65 + Math.max(0, index))}`;
+}
+
 /** 给 HUD 与地图用的房间名：入口、区域标签，公共空间用中文，其他回退 id。 */
 function roomDisplayName(roomId: string): string {
   if (roomId === def.startRoom) return '入口';
+  const floor = def.building.rooms[roomId]?.floor;
+  if (roomId.startsWith('stair')) {
+    return `${floor ?? 0}F 楼梯间`;
+  }
   if (household) {
     const label = zoneLabel(household, roomId);
     if (label !== roomId) return label;
-  }
-  const floor = def.building.rooms[roomId]?.floor;
-  if (roomId.startsWith('stair')) {
-    return floor === 0 ? '楼梯口' : `${floor ?? ''}F 楼梯`;
   }
   const common: [string, string][] = [
     ['corridor', '走廊'],
@@ -1318,17 +1331,15 @@ function renderRoutes(): void {
     return;
   }
   if (currentRoom === targetRoom()) {
-    const escortHint = household ? '带离后走到门口，按“确认送达”。' : '';
+    const escortHint = household ? '带离后点“去门口”，会自动走到门口并确认送达。' : '';
     out.routes.innerHTML =
       `<p class="hint">在目标房间：WASD/方向键或右下方向键移动，靠近居民后牵出或背出；角落可能有躲藏者。工具在右侧面板。${escortHint}</p>` +
       accessHtml;
     return;
   }
-  // 手机首屏先告诉玩家：角色就在房间里，可直接走动；跨房间用门/楼梯或路线卡片。
+  // 2D 平面图只有房间级映射，不能承诺房间内“点地面移动”。
   const touch = window.matchMedia('(pointer: coarse)').matches;
-  const hint = touch
-    ? '轻触地面走过去；门会自动开，楼梯沿梯段走上/走下，也可点路线卡片逐段前往。'
-    : '点击地面走过去；门会自动开，楼梯沿梯段走上/走下；WASD 也可，按 3 前往路线。';
+  const hint = routeInteractionHint(stage3d ? '3d' : '2d', touch);
   const routesHtml = routes
     .map((route, index) => {
       const text = routeStepText(route);
@@ -1399,20 +1410,31 @@ function renderResidents(): void {
       const isDead = state === 'dead';
       const canLead = state !== 'unconscious' && !isDead;
       // 已带离的居民只等门口确认；未带离的仍按牵/背处理。
-      const label = resident.escorted ? '待确认' : RESIDENT_STATE_TEXT[state];
+      const atExit =
+        Math.hypot(actor.x - ZONE_EXIT.x, actor.z - ZONE_EXIT.z) <= CONFIRM_RADIUS;
+      const label = resident.escorted
+        ? atExit
+          ? '待确认'
+          : '请先到门口'
+        : RESIDENT_STATE_TEXT[state];
+      const displayName = residentDisplayName(resident);
       const actions = resident.escorted
-        ? `<button data-confirm="${resident.id}" aria-label="确认送达居民 ${resident.id}"${
-            isDead ? ' disabled' : ''
-          }>确认送达</button>`
-        : `<button data-rescue="${resident.id}:lead" aria-label="牵出居民 ${resident.id}"${
+        ? `<button data-confirm="${resident.id}" aria-label="${
+            atExit ? '确认送达' : '前往门口并确认'
+          }${displayName}"${isDead ? ' disabled' : ''}>${
+            atExit ? '确认送达' : '去门口'
+          }</button>`
+        : `<button data-rescue="${resident.id}:lead" aria-label="牵出${displayName}"${
             canLead ? '' : ' disabled'
           }>牵</button>
-          <button data-rescue="${resident.id}:carry" aria-label="背出居民 ${resident.id}"${
+          <button data-rescue="${resident.id}:carry" aria-label="背出${displayName}"${
             isDead ? ' disabled' : ''
           }>背</button>`;
-      return `<div class="resident-row">
-        <span class="resident-name">居民 ${resident.id}</span>
-        <span class="resident-meta">${Math.round(resident.health * 100)}% · ${label}</span>
+      return `<div class="resident-row" data-resident-row="${resident.id}">
+        <span class="resident-name">${displayName}</span>
+        <span class="resident-meta" data-resident-meta="${resident.id}">${Math.round(
+          resident.health * 100
+        )}% · ${label}</span>
         <span class="resident-actions">${actions}</span>
       </div>`;
     })
@@ -1435,44 +1457,59 @@ function renderResidents(): void {
 
 let residentsSig = '';
 
-/** 居民面板的内容指纹；多区域覆盖当前区域与全部人群，避免切区后漏刷新。 */
+/** 列表结构与按钮状态指纹；连续血量只更新文本，避免每秒重建按钮。 */
 function residentSignature(): string {
-  if (household) {
-    const hh = household;
-    const parts = hh.zones.map((zone) => {
-      const item = hh.crowds[zone.roomId];
-      const people = item.residents
-        .map(
-          (resident) =>
-            `${resident.id}:${resident.rescued ? 1 : 0}:${resident.dead ? 1 : 0}:${
-              resident.escorted ? 1 : 0
-            }:${resident.mood}:${Math.round(resident.health * 20)}:${
-              findResident(resident, actor) ? 1 : 0
-            }`
-        )
-        .join(',');
-      return `${zone.roomId}=${people}`;
-    });
-    return `${currentRoom}|${allZonesDone() ? 1 : 0}|${ended ? 1 : 0}|${
-      hh.activeRoomId ?? 'none'
-    }|${parts.join(';')}`;
-  }
+  const visibleCrowd = activeCrowd();
+  const people = (visibleCrowd?.residents ?? [])
+    .filter((resident) => !resident.rescued)
+    .filter((resident) => !resident.hidden || findResident(resident, actor))
+    .map(
+      (resident) =>
+        `${resident.id}:${resident.dead ? 1 : 0}:${resident.escorted ? 1 : 0}:${
+          resident.mood
+        }:${findResident(resident, actor) ? 1 : 0}`
+    )
+    .join(',');
+  return `${currentRoom}|${allZonesDone() ? 1 : 0}|${ended ? 1 : 0}|${
+    household?.activeRoomId ?? 'none'
+  }|${pendingConfirmId ?? 'none'}|${people}`;
+}
 
-  const parts = crowd
-    ? crowd.residents.map(
-        (resident) =>
-          `${resident.id}:${resident.rescued ? 1 : 0}:${resident.dead ? 1 : 0}:${
-            resident.escorted ? 1 : 0
-          }:${resident.mood}:${Math.round(resident.health * 20)}:${
-            findResident(resident, actor) ? 1 : 0
-          }`
-      )
-    : [];
-  return `${currentRoom}|${ended ? 1 : 0}|${parts.join(',')}`;
+/** 血量是连续数值；只改对应行的 meta，不替换玩家正要点的按钮。 */
+function updateResidentHealth(): void {
+  const crowdNow = activeCrowd();
+  if (!crowdNow || currentRoom !== targetRoom()) return;
+  const atExit = Math.hypot(actor.x - ZONE_EXIT.x, actor.z - ZONE_EXIT.z) <= CONFIRM_RADIUS;
+  for (const resident of crowdNow.residents) {
+    const meta = out.residents.querySelector<HTMLElement>(
+      `[data-resident-meta="${resident.id}"]`
+    );
+    if (!meta) continue;
+    const state = residentVisualState(resident);
+    const label = resident.escorted
+      ? atExit
+        ? '待确认'
+        : '请先到门口'
+      : RESIDENT_STATE_TEXT[state];
+    meta.textContent = `${Math.round(resident.health * 100)}% · ${label}`;
+    const confirm = out.residents.querySelector<HTMLButtonElement>(
+      `[data-confirm="${resident.id}"]`
+    );
+    if (confirm) {
+      confirm.textContent = atExit ? '确认送达' : '去门口';
+      confirm.setAttribute(
+        'aria-label',
+        `${atExit ? '确认送达' : '前往门口并确认'}${residentDisplayName(resident)}`
+      );
+    }
+  }
 }
 
 function syncResidents(): void {
-  if (residentSignature() === residentsSig) return;
+  if (residentSignature() === residentsSig) {
+    updateResidentHealth();
+    return;
+  }
   renderResidents();
 }
 
@@ -1725,6 +1762,8 @@ function singleRoute(link: RoomLink): Route {
 /** 走到特殊连接的真实锚点；到点后由自动行走更新启动动作或楼梯。 */
 function beginAccessApproach(link: RoomLink, keepQueue = false): void {
   if (ended || quizOpen || fadeLock || transitAction || stairWalk || pendingTransitLink) return;
+  // 手动选择其他通道会取消尚未完成的门口交接。
+  pendingConfirmId = null;
   if (link.blocked || (link.a !== currentRoom && link.b !== currentRoom)) {
     if (!keepQueue) routeQueue = [];
     return;
@@ -1867,6 +1906,12 @@ function updateStairWalk(dt: number): void {
   actor.z = move.z;
   stairFeetY = move.feetY;
   accessFeetY = null;
+  const heading = Math.atan2(dx, dz);
+  actorHeading = heading;
+  stage3d?.faceHeading(heading, 0);
+  moveVelocity = { x: dx / distance, z: dz / distance };
+  lastMove = { ...moveVelocity };
+  autoFollowing = true;
 
   if (move.floorDelta !== 0) finishStairFloor(move.floorDelta);
   if (Math.hypot(target.x - actor.x, target.z - actor.z) <= 0.16) walk.index += 1;
@@ -2434,7 +2479,6 @@ function finishStairFloor(delta: number): void {
   refreshTools();
   updateHud();
   checkOutcome();
-  addLog(`沿楼梯到达 ${roomDisplayName(currentRoom)}`, 'ok');
 }
 
 /** 黑场 200ms 后换房间，遮住单房间渲染的切换。 */
@@ -2516,6 +2560,7 @@ paintSound();
 
 function handleRescue(id: string, verb: RescueVerb): void {
   if (ended || transitAction || stairWalk) return;
+  pendingConfirmId = null;
   if (allZonesDone()) return;
   if (currentRoom !== targetRoom()) {
     addLog('先到目标房间才能救人。', 'danger');
@@ -2551,22 +2596,54 @@ function handleRescue(id: string, verb: RescueVerb): void {
     after: sampleRoom(room),
   });
 
+  const displayName = residentDisplayName({ id });
   if (result.ok) {
     if (household) {
-      addLog(`居民 ${id} 已带离，走到门口确认送达。`, 'ok');
+      addLog(`${displayName} 已带离，走到门口确认送达。`, 'ok');
     } else {
-      addLog(`${verb === 'carry' ? '已背出' : '已牵出'} 居民 ${id}`, 'ok');
+      addLog(`${verb === 'carry' ? '已背出' : '已牵出'}${displayName}`, 'ok');
     }
     // 救援内部推进过世界，工具余量可能随动作变化，刷新面板。
     refreshTools();
   } else {
-    addLog(`${rescueReasonText(result.reason)}（居民 ${id}）`, 'danger');
+    addLog(`${rescueReasonText(result.reason)}（${displayName}）`, 'danger');
   }
 
   recordLosses();
   syncResidents();
   updateHud();
   checkOutcome();
+}
+
+/** 远处点“去门口”时先自动走到出口；已经在范围内才直接确认。 */
+function requestConfirm(id: string): void {
+  if (!household || ended || transitAction || stairWalk) return;
+  const crowdNow = activeCrowd();
+  const resident = crowdNow?.residents.find((item) => item.id === id);
+  if (!resident?.escorted || resident.rescued || resident.dead) {
+    handleConfirm(id);
+    return;
+  }
+  if (Math.hypot(actor.x - ZONE_EXIT.x, actor.z - ZONE_EXIT.z) <= CONFIRM_RADIUS) {
+    pendingConfirmId = null;
+    handleConfirm(id);
+    return;
+  }
+
+  const room = floorPlan?.byId[currentRoom];
+  if (!room || currentRoom !== targetRoom()) {
+    addLog('先回到目标房间门口才能确认送达。', 'danger');
+    return;
+  }
+  const destination = toGlobal(room, ZONE_EXIT);
+  pendingConfirmId = id;
+  if (!startAutoWalk(toGlobal(room, { x: actor.x, z: actor.z }), destination)) {
+    pendingConfirmId = null;
+    addLog('找不到通往房间门口的路，请手动走到门口。', 'danger');
+    return;
+  }
+  addLog('带被困者前往门口，到达后自动确认。', 'info');
+  syncResidents();
 }
 
 /** 多区域专属：在门口把已带离的居民转为已救出。 */
@@ -2584,6 +2661,7 @@ function handleConfirm(id: string): void {
   const before = sampleRoom(room);
   const at = room.t;
   const result = confirmResident(crowdNow, id, actor);
+  if (pendingConfirmId === id) pendingConfirmId = null;
 
   actions.push({
     id: 'confirm-' + id + '-' + ++actionSeq,
@@ -2594,10 +2672,11 @@ function handleConfirm(id: string): void {
     after: sampleRoom(room),
   });
 
+  const displayName = residentDisplayName({ id });
   if (result.ok) {
-    addLog(`居民 ${id} 已送达门口`, 'ok');
+    addLog(`${displayName} 已送达门口`, 'ok');
   } else {
-    addLog(`${confirmReasonText(result.reason)}（居民 ${id}）`, 'danger');
+    addLog(`${confirmReasonText(result.reason)}（${displayName}）`, 'danger');
   }
 
   recordLosses();
@@ -2789,6 +2868,7 @@ function restoreFromSave(save: GameSave): void {
   activePathLinkId = null;
   transitAction = null;
   stairWalk = null;
+  pendingConfirmId = null;
   accessFeetY = null;
   moveVelocity = { x: 0, z: 0 };
   lastMove = null;
@@ -2929,8 +3009,14 @@ function end(title: string, body: string): void {
   renderZones();
   renderResidents();
   refreshTools();
-  // 结算弹层出现后把焦点交给“再来一次”，键盘用户不必重新寻路。
-  (document.getElementById('outcome-reset') as HTMLButtonElement | null)?.focus();
+  // 长卡片里的课后测和按钮在底部：保留键盘焦点，但不能让浏览器
+  // 为了显示“再来一次”自动滚过标题、成绩和复盘。
+  const outcomeCard = out.outcome.querySelector<HTMLElement>('.card');
+  if (outcomeCard) outcomeCard.scrollTop = 0;
+  (document.getElementById('outcome-reset') as HTMLButtonElement | null)?.focus({
+    preventScroll: true,
+  });
+  if (outcomeCard) outcomeCard.scrollTop = 0;
 }
 
 /** ?perf=1 的统计窗口：每秒刷新一次 FPS 与固定步长耗时。 */
@@ -2963,6 +3049,7 @@ function stopAutoWalk(): void {
   routeQueue = [];
   pendingTransitLink = null;
   activePathLinkId = null;
+  pendingConfirmId = null;
 }
 
 /**
@@ -3062,13 +3149,13 @@ function updateWorld(dt: number): void {
 
   if (transitAction) {
     // 动作中按方向键只取消后续队列，不能中断当前翻窗/破拆/攀爬。
-    if (movement.vector()) routeQueue = [];
+    routeQueue = routeQueueAfterMovement(routeQueue, movement.vector());
     moveVelocity = { x: 0, z: 0 };
     lastMove = null;
     autoFollowing = false;
     updateTransitAction(dt);
   } else if (stairWalk) {
-    if (movement.vector()) routeQueue = [];
+    routeQueue = routeQueueAfterMovement(routeQueue, movement.vector());
     moveVelocity = { x: 0, z: 0 };
     lastMove = null;
     autoFollowing = false;
@@ -3182,6 +3269,22 @@ function updateWorld(dt: number): void {
       if (stage3d) {
         actor.x = Math.max(-2.7, Math.min(2.7, actor.x));
         actor.z = Math.max(-2.7, Math.min(2.7, actor.z));
+      }
+    }
+
+    // 自动到门口后交接；若被碰撞停在半径外，取消等待并提示手动靠近。
+    if (pendingConfirmId && !autoWalk && !transitAction && !stairWalk) {
+      const confirmId = pendingConfirmId;
+      if (currentRoom !== targetRoom()) {
+        pendingConfirmId = null;
+      } else if (
+        Math.hypot(actor.x - ZONE_EXIT.x, actor.z - ZONE_EXIT.z) <= CONFIRM_RADIUS
+      ) {
+        handleConfirm(confirmId);
+      } else {
+        pendingConfirmId = null;
+        addLog('还没走到门口，请继续靠近出口后确认。', 'danger');
+        syncResidents();
       }
     }
 
@@ -3379,7 +3482,7 @@ out.residents.addEventListener('click', (event) => {
   // 先处理门口确认，再回落到牵/背。
   const confirmId = button.dataset.confirm;
   if (confirmId) {
-    handleConfirm(confirmId);
+    requestConfirm(confirmId);
     return;
   }
   const spec = button.dataset.rescue;

@@ -108,9 +108,18 @@ try {
   await load();
   await page.waitForSelector('#routes [data-route]', { timeout: 10000 });
   await page.click('#routes [data-route]');
-  const stairF1 = await waitRoom('stair-F1', 60000);
-  check('路线中的主楼梯真实到达 F1 y=3', stairF1.feetY >= 2.85, `y=${stairF1.feetY}`);
-  const room202 = await waitRoom('room-202-F1', 60000);
+  // stair-F1 只是跨层后的瞬时房间；后续门段可能在同一逻辑步内续接，
+  // 因此不依赖它一定被低帧率渲染采样到，而是等待最终房间并核对爬梯日志。
+  const room202 = await waitRoom('room-202-F1', 90000);
+  const stairEvidence = await page.evaluate(() => ({
+    log: document.getElementById('log')?.textContent ?? '',
+    hudTime: document.getElementById('hud-time')?.textContent ?? '',
+  }));
+  check(
+    '路线中的主楼梯真实完成并到达 F1',
+    stairEvidence.log.includes('沿楼梯到达 1F 楼梯间'),
+    `time=${stairEvidence.hudTime} y=${room202.feetY}`
+  );
   check('楼梯后的门段自动续接到 202', room202.room === 'room-202-F1');
 
   const fixture = await saveAndPlace('corridor-F1');
@@ -135,6 +144,13 @@ try {
 } catch (error) {
   failed = true;
   console.error('通行队列回归失败：', error);
+  console.error('现场：', await page.evaluate(() => ({
+    debug: window.__ghStage?.debug?.() ?? null,
+    room: document.getElementById('hud-room')?.textContent ?? '',
+    time: document.getElementById('hud-time')?.textContent ?? '',
+    routes: [...document.querySelectorAll('#routes button')].map((node) => node.textContent?.replace(/\s+/g, ' ').trim()),
+    log: document.getElementById('log')?.textContent?.replace(/\s+/g, ' ').slice(-800) ?? '',
+  })).catch(() => null));
   console.error('页面错误：', errors);
   await screenshot(page, 'transit-check-failure').catch(() => undefined);
 } finally {

@@ -27,6 +27,18 @@ export const ZONE_STATUS_TEXT: Record<ZoneStatus, string> = {
   done: '完成',
 };
 
+/** 路线面板操作说明：2D 平面图没有房间内地面拾取，不能提示“点击地面”。 */
+export function routeInteractionHint(mode: '2d' | '3d', touch: boolean): string {
+  if (mode === '2d') {
+    return touch
+      ? '方向键移动；门会自动开，楼梯沿梯段走上/走下，也可点路线卡片逐段前往。'
+      : 'WASD / 方向键移动；门会自动开，楼梯沿梯段走上/走下；按 3 前往路线。';
+  }
+  return touch
+    ? '轻触地面走过去；门会自动开，楼梯沿梯段走上/走下，也可点路线卡片逐段前往。'
+    : '点击地面走过去；门会自动开，楼梯沿梯段走上/走下；WASD 也可，按 3 前往路线。';
+}
+
 /** 8 个中文方位：0° 指向东，每 45° 一档。 */
 const WIND_LABELS = ['东', '东北', '北', '西北', '西', '西南', '南', '东南'];
 

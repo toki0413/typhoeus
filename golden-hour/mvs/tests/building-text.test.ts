@@ -4,6 +4,7 @@ import {
   ZONE_STATUS_TEXT,
   confirmReasonText,
   rescueReasonText,
+  routeInteractionHint,
   windText,
 } from '../src/app/buildingText';
 
@@ -26,6 +27,14 @@ describe('建筑入口文案', () => {
     expect(confirmReasonText('not-escorted')).toBe('尚未带离');
     expect(confirmReasonText('too-far')).toBe('离门口太远');
     expect(confirmReasonText('ok')).toBe('已确认');
+  });
+
+  it('路线操作提示与当前视图和输入设备一致', () => {
+    expect(routeInteractionHint('3d', false)).toContain('点击地面走过去');
+    expect(routeInteractionHint('3d', true)).toContain('轻触地面走过去');
+    expect(routeInteractionHint('2d', false)).toContain('WASD / 方向键移动');
+    expect(routeInteractionHint('2d', true)).toContain('方向键移动');
+    expect(routeInteractionHint('2d', false)).not.toContain('点击地面');
   });
 
   it('居民与区域状态文案完整', () => {
