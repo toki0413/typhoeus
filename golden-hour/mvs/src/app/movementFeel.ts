@@ -75,6 +75,11 @@ export function moveSpeed(velocity: MoveVector | null): number {
   return velocity ? Math.hypot(velocity.x, velocity.z) : 0;
 }
 
+/** 超过该速度才视为正在移动；减速末段与极短输入不再触发移动状态。 */
+export function isMovingVelocity(velocity: MoveVector | null): boolean {
+  return moveSpeed(velocity) > MOVE_STOP_EPSILON;
+}
+
 /** 步态频率随实际速度变化，避免起步时仍按满速播放走路动画。 */
 export function walkCycleRate(speed: number): number {
   return 4.5 + 6.5 * Math.min(1, Math.max(0, speed));

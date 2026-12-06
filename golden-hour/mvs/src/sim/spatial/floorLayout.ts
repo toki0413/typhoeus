@@ -128,7 +128,7 @@ export function doorPort(
       linkId: link.id,
       kind: link.kind,
       side,
-      offset: portOffset(ra.bounds, rb.bounds, side),
+      offset: link.aOffset ?? portOffset(ra.bounds, rb.bounds, side),
       width,
       to: link.b,
     },
@@ -136,7 +136,7 @@ export function doorPort(
       linkId: link.id,
       kind: link.kind,
       side: opposite[side],
-      offset: portOffset(rb.bounds, ra.bounds, opposite[side]),
+      offset: link.bOffset ?? portOffset(rb.bounds, ra.bounds, opposite[side]),
       width,
       to: link.a,
     },
@@ -167,7 +167,7 @@ export function buildFloorPlan(graph: BuildingGraph, floor: number): FloorPlan |
   });
 
   for (const link of links) {
-    if (link.blocked) continue;
+    if (link.blocked || link.sealed) continue;
     if (link.kind !== 'door' && link.kind !== 'window' && link.kind !== 'breach') continue;
     const ports = doorPort(graph, link);
     if (!ports) return null;

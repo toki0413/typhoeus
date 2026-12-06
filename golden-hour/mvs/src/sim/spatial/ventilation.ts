@@ -66,7 +66,7 @@ export function stepLinkSmoke(graph: BuildingGraph, dt: number, wind?: Wind): vo
   if (!Number.isFinite(dt) || dt <= 0) return;
 
   for (const link of graph.links) {
-    if (link.blocked) continue;
+    if (link.blocked || link.sealed) continue;
     if (!isFlowingKind(link.kind)) continue;
 
     const a = graph.rooms[link.a];

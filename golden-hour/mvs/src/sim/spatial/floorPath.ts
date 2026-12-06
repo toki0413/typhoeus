@@ -1,7 +1,7 @@
 /**
- * 楼层内点击寻路：把“从当前房间走到目标点”拆成门洞中点和房间中心的折线。
+ * 楼层内点击寻路：把“从当前房间走到目标点”拆成洞口中点和房间中心的折线。
  *
- * 纯函数，无 DOM / three / 随机数。只走 door，不处理窗、破拆和楼梯；
+ * 纯函数，无 DOM / three / 随机数。可走普通门和已开启的破拆口，不处理窗和楼梯；
  * 门是否已开不参与寻路——点击移动会在接近时自动开门。
  */
 
@@ -29,11 +29,20 @@ interface Hop {
   port: DoorPort;
 }
 
-/** 沿同层门洞做 BFS，返回从 fromRoomId 到 to 所在房间的换房顺序。 */
+function isWalkablePort(port: DoorPort): boolean {
+  return port.kind === 'door' || port.kind === 'breach';
+}
+
+/**
+ * 沿同层门洞做 BFS，返回从 fromRoomId 到 to 所在房间的换房顺序。
+ * preferredLinkId 只约束进入目标房间的最后一跳：同一对房间既有门又有破拆时，
+ * 路线计划选中哪条连接，点击移动就走哪个真实洞口。
+ */
 function roomRoute(
   plan: FloorPlan,
   fromRoomId: string,
-  to: RoomPlan
+  to: RoomPlan,
+  preferredLinkId?: string
 ): Hop[] | null {
   if (fromRoomId === to.id) return [];
   const queue: string[] = [fromRoomId];
@@ -45,9 +54,11 @@ function roomRoute(
     const room = plan.byId[id];
     if (!room) continue;
     for (const port of room.ports) {
-      if (port.kind !== 'door') continue;
+      if (!isWalkablePort(port)) continue;
       const next = plan.byId[port.to];
-      if (!next || seen.has(next.id)) continue;
+      if (!next) continue;
+      if (next.id === to.id && preferredLinkId && port.linkId !== preferredLinkId) continue;
+      if (seen.has(next.id)) continue;
       seen.add(next.id);
       prev.set(next.id, { from: room, port });
       if (next.id === to.id) {
@@ -69,20 +80,21 @@ function roomRoute(
 
 /**
  * 从 from 走到 to 的折线；不可达或目标不在本层返回 null。
- * 每穿过一道门，先到门口中点，再进下一个房间中心，最后到目标点。
+ * 每穿过一道洞口，先到门口中点，再进下一个房间中心，最后到目标点。
  */
 export function findFloorPath(
   plan: FloorPlan,
   fromRoomId: string,
   from: Point2,
-  to: Point2
+  to: Point2,
+  preferredLinkId?: string
 ): PathStep[] | null {
   const target = roomAt(plan, to.x, to.z);
   if (!target) return null;
   const fromRoom = plan.byId[fromRoomId];
   if (!fromRoom) return null;
 
-  const hops = roomRoute(plan, fromRoom.id, target);
+  const hops = roomRoute(plan, fromRoom.id, target, preferredLinkId);
   if (!hops) return null;
 
   const steps: PathStep[] = [];

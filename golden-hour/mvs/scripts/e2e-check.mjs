@@ -69,6 +69,11 @@ try {
 
   await page.waitForSelector('#routes button', { timeout: 10000 });
   await page.click('#routes button');
+  // 非门路线现在逐段真实通行；先等抵达客厅，再等居民面板可操作。
+  await page.waitForFunction(
+    () => (document.getElementById('hud-room')?.textContent ?? '').includes('客厅'),
+    { timeout: 120000 }
+  );
   await page.waitForSelector('#residents [data-rescue]', { timeout: 20000 });
 
   // 居民面板会随场状态重绘，按选择器点击，避免持有已失效的句柄。

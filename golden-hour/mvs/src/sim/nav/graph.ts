@@ -9,10 +9,32 @@ export interface Route {
   score: number;
 }
 
-export function canTraverse(link: RoomLink, actor: ActorState): boolean {
+/**
+ * 路线规划阶段的通行资格。
+ *
+ * 尚未破开的 breach 仍可规划：它表示“到达现场后可以破拆”，不代表现在就能走。
+ * opened 只在实际通行时检查，因此 findRoutes 不需要知道本局开了哪些口。
+ */
+export function canPlanLink(link: RoomLink, actor: ActorState): boolean {
   if (link.blocked) return false;
   if (link.kind === 'ladder') return actor.load < 0.7 && actor.stamina > 0.25;
   if (link.kind === 'window') return actor.load < 0.6;
+  return true;
+}
+
+/**
+ * 实际通过资格。opened 缺省表示不额外限制破拆，兼容旧的直接调用；
+ * 传入集合时，breach 必须已经破拆并登记在集合中。
+ */
+export function canTraverse(
+  link: RoomLink,
+  actor: ActorState,
+  opened?: ReadonlySet<string>
+): boolean {
+  if (!canPlanLink(link, actor)) return false;
+  if (opened && link.kind === 'breach' && !opened.has(link.id)) {
+    return false;
+  }
   return true;
 }
 
@@ -37,7 +59,7 @@ function dijkstra(
 
     for (const link of graph.links) {
       if (banned.has(link.id)) continue;
-      if (!canTraverse(link, actor)) continue;
+      if (!canPlanLink(link, actor)) continue;
 
       const next = link.a === id ? link.b : link.b === id ? link.a : null;
       if (!next) continue;

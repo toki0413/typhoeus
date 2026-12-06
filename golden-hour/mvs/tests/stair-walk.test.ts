@@ -67,6 +67,17 @@ import {
     expect(bottom.floorDelta).toBe(-1);
   });
 
+  it('小步从南平台进入东梯时不会被原地候选卡住', () => {
+    const from = { x: EAST_LANE_X, z: -1.911876 };
+    const move = moveOnStairs(
+      from,
+      { x: EAST_LANE_X, z: -1.8875 },
+      0,
+      0
+    );
+    expect(move.z).toBeGreaterThan(from.z + 0.01);
+  });
+
   it('楼段之间不能横向跨过去', () => {
     const move = moveOnStairs(
       { x: EAST_LANE_X, z: 0 },

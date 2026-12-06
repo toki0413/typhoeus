@@ -26,6 +26,11 @@ export interface RoomLink {
   /** 风险 0..1，用于路线评分 */
   risk: number;
   blocked: boolean;
+  /** 破拆口是否仍处于封闭状态；buildGraph 中默认由 kind === 'breach' 推导。 */
+  sealed?: boolean;
+  /** 共享墙洞口沿墙方向相对房间中心的偏移；缺省由重叠段中心推导。 */
+  aOffset?: number;
+  bOffset?: number;
   aAnchor: { x: number; z: number };
   bAnchor: { x: number; z: number };
 }
@@ -53,6 +58,7 @@ function link(
     time,
     risk,
     blocked: false,
+    sealed: kind === 'breach',
     // TODO(B5): 由房间布局推导真实锚点，供渲染与移动使用。
     aAnchor: { x: 0, z: 0 },
     bAnchor: { x: 0, z: 0 },

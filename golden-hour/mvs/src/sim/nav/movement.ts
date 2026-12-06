@@ -27,11 +27,15 @@ export function linkStaminaCost(link: RoomLink, actor: ActorState): number {
  * 只做资格判定与体力代价：不推进时间、不移动位置、不改房间。
  * 每次通过只应调用一次，避免重复扣体力。
  */
-export function takeLink(actor: ActorState, link: RoomLink): boolean {
+export function takeLink(
+  actor: ActorState,
+  link: RoomLink,
+  opened?: ReadonlySet<string>
+): boolean {
   if (actor.downed) return false;
   if (!Number.isFinite(link.time) || link.time < 0) return false;
   if (!Number.isFinite(actor.load) || !Number.isFinite(actor.stamina)) return false;
-  if (!canTraverse(link, actor)) return false;
+  if (!canTraverse(link, actor, opened)) return false;
 
   const cost = linkStaminaCost(link, actor);
   if (cost > 0) actor.stamina = clamp01(Math.max(0, actor.stamina) - cost);

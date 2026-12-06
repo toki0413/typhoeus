@@ -135,11 +135,13 @@ export function moveOnStairs(
   if (candidates.length === 0) {
     return { x: from.x, z: from.z, feetY, floorDelta: 0, kind: null };
   }
-  // 优先选离目标最近、且高差最小的落脚点。
+  // 先保证朝目标实际推进；只有明显更远的绕行点才比较距离。
+  // 否则小步靠近梯段入口时，原地候选会因高差更小而胜出，造成软锁。
   candidates.sort((a, b) => {
     const da = Math.hypot(a.x - target.x, a.z - target.z);
     const db = Math.hypot(b.x - target.x, b.z - target.z);
-    if (Math.abs(da - db) > 0.08) return da - db;
+    const distanceDelta = da - db;
+    if (Math.abs(distanceDelta) > 1e-6) return distanceDelta;
     return Math.abs(a.surface.y - feetY) - Math.abs(b.surface.y - feetY);
   });
   const chosen = candidates[0];

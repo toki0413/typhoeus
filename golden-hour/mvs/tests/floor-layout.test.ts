@@ -40,7 +40,11 @@ describe('楼层平面推导', () => {
     const plan = buildFloorPlan(graph, 1)!;
     const corridor = plan.byId['corridor-F1'];
     expect(corridor.kind).toBe('corridor');
-    const targets = corridor.ports.map((port) => port.to).sort();
+    // 只统计普通门：经典户型的 202 另有一个默认封闭的 breach，不计入门禁。
+    const targets = corridor.ports
+      .filter((port) => port.kind === 'door')
+      .map((port) => port.to)
+      .sort();
     expect(targets).toEqual(
       ['room-201-F1', 'room-202-F1', 'room-203-F1', 'stair-F1'].sort()
     );

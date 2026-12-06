@@ -267,6 +267,20 @@ describe('存档与恢复', () => {
     expect(save.simTime).toBeGreaterThan(0);
   });
 
+  it('openedLinks 随存档往返，旧存档缺省为 undefined', () => {
+    const openedLinks = ['L5', 'L6'];
+    const save = createSave({ ...buildState(), openedLinks });
+    expect(save.openedLinks).toEqual(openedLinks);
+
+    const restored = deserializeSave(serializeSave(save));
+    expect(restored.openedLinks).toEqual(openedLinks);
+
+    const legacy = JSON.parse(serializeSave(save)) as Record<string, unknown>;
+    delete legacy.openedLinks;
+    const oldRestored = deserializeSave(JSON.stringify(legacy));
+    expect(oldRestored.openedLinks).toBeUndefined();
+  });
+
   it('带 loadout 的存档往返后余量与状态一致，旧格式仍能反序列化', () => {
     const loadout = createToolLoadout();
     loadout.hose.charge = 0.4;

@@ -25,6 +25,8 @@ export interface SaveInput {
   currentRoom: string;
   /** 随身器材余量与状态；旧存档没有该字段，缺省时按新建器材处理。 */
   loadout?: CarryLoadout;
+  /** 已打开的门/窗/破拆口 link id；旧存档缺省，恢复时按空集合处理。 */
+  openedLinks?: string[];
 }
 
 export interface GameSave extends SaveInput {

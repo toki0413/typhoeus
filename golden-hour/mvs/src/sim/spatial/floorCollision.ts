@@ -58,7 +58,7 @@ function openPortAt(
 ): DoorPort | null {
   for (const port of room.ports) {
     if (port.side !== side) continue;
-    if (port.kind !== 'door') continue;
+    if (port.kind !== 'door' && port.kind !== 'breach') continue;
     if (!isOpen(port.linkId)) continue;
     if (Math.abs(along - port.offset) <= GAP_PASS_HALF) return port;
   }

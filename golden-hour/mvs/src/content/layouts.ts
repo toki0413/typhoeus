@@ -85,6 +85,9 @@ interface LinkSpec {
   kind: LinkKind;
   time: number;
   risk: number;
+  sealed?: boolean;
+  aOffset?: number;
+  bOffset?: number;
 }
 
 interface GraphSpec {
@@ -112,6 +115,9 @@ function buildGraph(spec: GraphSpec): BuildingGraph {
     time: link.time,
     risk: link.risk,
     blocked: false,
+    sealed: link.sealed ?? link.kind === 'breach',
+    aOffset: link.aOffset,
+    bOffset: link.bOffset,
     // TODO(P5.5): 接入移动与渲染时，再按房间边界推导真实锚点。
     aAnchor: { x: 0, z: 0 },
     bAnchor: { x: 0, z: 0 },
@@ -183,6 +189,16 @@ const classic: LayoutDefinition = {
         { a: 'stair-F1', b: 'corridor-F1', kind: 'door', time: 2, risk: 0.06 },
         { a: 'corridor-F1', b: 'room-201-F1', kind: 'door', time: 3, risk: 0.12 },
         { a: 'corridor-F1', b: 'room-202-F1', kind: 'door', time: 3, risk: 0.15 },
+        // 与普通门分开的第二个墙口：南侧破拆点，两端偏移均为 -1.8。
+        {
+          a: 'corridor-F1',
+          b: 'room-202-F1',
+          kind: 'breach',
+          time: 5,
+          risk: 0.28,
+          aOffset: -1.8,
+          bOffset: -1.8,
+        },
         { a: 'corridor-F1', b: 'room-203-F1', kind: 'door', time: 3, risk: 0.15 },
         { a: 'room-202-F1', b: 'room-204-F1', kind: 'door', time: 3, risk: 0.2 },
         { a: 'room-202-F1', b: 'room-205-F1', kind: 'door', time: 3, risk: 0.2 },
