@@ -45,6 +45,22 @@ export function residentMarkers(
     }));
 }
 
+/** 牵引队列：在玩家身后错位跟随；index 为已带离居民的队列序号。 */
+export function residentFollowPoint(
+  actor: { x: number; z: number },
+  heading: number,
+  index: number
+): { x: number; z: number } {
+  const distance = 1.35 + Math.max(0, index) * 0.8;
+  const side = (index % 2 === 0 ? 1 : -1) * 0.55;
+  const sin = Math.sin(heading);
+  const cos = Math.cos(heading);
+  return {
+    x: actor.x - sin * distance + cos * side,
+    z: actor.z - cos * distance - sin * side,
+  };
+}
+
 /** rescued > dead > mood 的优先级。 */
 export function residentVisualState(resident: ResidentState): ResidentVisualState {
   if (resident.rescued) return 'rescued';

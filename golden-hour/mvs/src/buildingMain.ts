@@ -54,13 +54,17 @@ import {
   SPRAY_RADIUS,
   SPRAY_TICK_SECONDS,
   advanceRescueProgress,
+  advanceSearchProgress,
   consumeSprayTicks,
   nearestEscorted,
   nearestResident,
+  nearestSearchPoint,
   sceneActionsAvailable,
   selectSprayTarget,
   type RescueProgress,
   type RescueTarget,
+  type SearchPoint,
+  type SearchProgress,
   type SceneTool,
 } from './app/sceneActions';
 import {
@@ -90,7 +94,7 @@ import {
 import { planStairWalk } from './sim/nav/stairRoute';
 import { createBuildingView } from './render/buildingView';
 import { createThirdPersonStage, type ThirdPersonStage } from './render/thirdPersonView';
-import { residentMarkers, residentVisualState, type ResidentVisualState } from './render/residents';
+import { residentFollowPoint, residentMarkers, residentVisualState, type ResidentVisualState } from './render/residents';
 import { installDiagnostics } from './app/diagnostics';
 import { createMovementInput } from './app/buildingInput';
 import { createBuildingAudio } from './audio/buildingAudio';
@@ -180,6 +184,7 @@ declare global {
       pick: (x: number, y: number) => ReturnType<ThirdPersonStage['pick']>;
       project: (x: number, y: number, z: number) => ReturnType<ThirdPersonStage['project']>;
       face: (x: number, z: number) => void;
+      lesson?: () => unknown;
     };
   }
 }
@@ -190,6 +195,24 @@ if (stage3d) {
     pick: (x, y) => stage3d.pick({ x, y }),
     project: (x, y, z) => stage3d.project(x, y, z),
     face: (x, z) => stage3d.faceDirection(x, z),
+    lesson: () => ({
+      actor: { x: actor.x, z: actor.z },
+      autoWalk,
+      pendingRescue: pendingLessonRescue,
+      pendingSearch: pendingLessonSearchPoint,
+      rescueHold,
+      rescueProgress,
+      searchHold,
+      searchProgress,
+      move: movement.vector(),
+      quizOpen,
+      fadeLock,
+      ended,
+      residents: (crowd?.residents ?? []).map((item) => ({
+        id: item.id, x: item.x, z: item.z, hidden: item.hidden,
+        escorted: item.escorted, rescued: item.rescued, dead: item.dead,
+      })),
+    }),
   };
 }
 const params = new URLSearchParams(window.location.search);
@@ -321,8 +344,16 @@ const allZonesDone = () =>
 if (isLesson && lessonRole === 'firefighter') {
   // 两名被困者：A 在门边可见，B 躲在里侧；未完成角落排查前不自行恶化。
   const lessonA = residentAt('lesson-202-a', 2, 3, 1, 0.4);
-  const lessonB = residentAt('lesson-202-b', 6, 6, 1, 0.25);
+  // A 在房间内侧，救起后必须真正牵引回门口，而不是进门即交接。
+  lessonA.x = 0.15;
+  lessonA.z = 1.15;
+  lessonA.holdPosition = true;
+  const lessonB = residentAt('lesson-202-b', 2, 2, 1, 0.25);
+  // B 藏在柜侧；与第一个近距搜索点重合，避免“搜到了却不在现场”。
+  lessonB.x = -1.45;
+  lessonB.z = -1.25;
   lessonB.hidden = true;
+  lessonB.holdPosition = true;
   crowd = createCrowd(def.targetRoom, [lessonA, lessonB], seed);
 } else if (!multi && !isLesson) {
   /** 居民 C 初始就躲在下侧中段；血线略高，留给“发现 + 走过去”的窗口。 */
@@ -444,8 +475,24 @@ let lessonMarked202 = false;
 let lessonCornersChecked = false;
 let pendingEncounterLink: RoomLink | null = null;
 let pendingLessonRescue: string | null = null;
-/** 教学关内的短时原地动作；与穿门/爬梯一样锁住移动，但保留渲染进度。 */
-let lessonTimedAction: { kind: 'search-corners'; elapsed: number; duration: number } | null = null;
+/** 自动寻路完成后只提示“已到位”，不直接结算搜索。 */
+let pendingLessonSearchPoint: string | null = null;
+/** 近距离搜索：已完成点位与当前持续进度。 */
+const lessonSearchedPoints = new Set<string>();
+let searchProgress: SearchProgress | null = null;
+let searchHold = false;
+/** 202 的三个搜索位置；与家具/被困者位置对应。 */
+const LESSON_SEARCH_POINTS: SearchPoint[] = [
+  { id: 'cabinet', label: '柜侧', x: -1.75, z: -1.55 },
+  { id: 'sofa', label: '沙发后', x: 1.45, z: 1.3 },
+  { id: 'table', label: '桌下', x: 1.35, z: -0.45 },
+];
+/** 每个搜索点对应的发现台词；A 一开始在门边，B 藏在柜侧。 */
+const LESSON_POINT_DISCOVERY: Record<string, string> = {
+  cabinet: '柜侧发现被困者 B。靠近后按住 E 牵引，带到门口交接。',
+  sofa: '沙发后没有发现人，但区域已排查。继续检查其余位置。',
+  table: '桌下已检查，没有遗漏。完成全部点位后做搜索标记。',
+};
 let lessonActionsSig = '';
 let lessonAlarmDone = false;
 let lessonReportSent = false;
@@ -531,6 +578,7 @@ function closeLessonDialog(): void {
 }
 
 function cancelLessonModal(encounterId?: string): void {
+  document.dispatchEvent(new Event('lesson-modal-close'));
   if (encounterId) lessonEncounterSeen.delete(encounterId);
   quizOpen = false;
   pendingEncounterLink = null;
@@ -862,10 +910,57 @@ function finishLessonStairTransition(link: RoomLink): void {
   checkOutcome();
 }
 
+/** 教学按钮的接近阶段：只负责走到点位，真正的搜索/牵引仍需玩家确认。 */
+function beginLessonApproach(request: { kind: 'search'; pointId: string } | { kind: 'rescue'; residentId: string }): void {
+  const room = floorPlan?.byId[currentRoom];
+  if (!room || currentRoom !== 'room-202-F1') {
+    addLog('进入 202 后才能靠近搜索。', 'danger');
+    return;
+  }
+  let target: { x: number; z: number } | null = null;
+  if (request.kind === 'search') {
+    const point = LESSON_SEARCH_POINTS.find((item) => item.id === request.pointId);
+    if (!point) return;
+    if (Math.hypot(point.x - actor.x, point.z - actor.z) <= 1.8) {
+      if (searchProgress?.id !== point.id) searchProgress = null;
+      searchHold = true;
+      return;
+    }
+    // 搜索点可能贴近沙发/柜侧；停在交互半径内的近侧，不要求走到家具中心。
+    const dx = actor.x - point.x;
+    const dz = actor.z - point.z;
+    const len = Math.hypot(dx, dz) || 1;
+    target = {
+      x: Math.max(-2.45, Math.min(2.45, point.x + (dx / len) * 1.15)),
+      z: Math.max(-2.45, Math.min(2.45, point.z + (dz / len) * 1.15)),
+    };
+    pendingLessonSearchPoint = point.id;
+    pendingLessonRescue = null;
+  } else {
+    const resident = crowd?.residents.find((item) => item.id === request.residentId);
+    if (!resident) return;
+    target = {
+      x: Math.max(-2.45, Math.min(2.45, resident.x - 0.75)),
+      z: Math.max(-2.45, Math.min(2.45, resident.z)),
+    };
+    pendingLessonRescue = resident.id;
+    pendingLessonSearchPoint = null;
+  }
+  clearAutoPathOnly();
+  routeQueue = [];
+  if (!startAutoWalk(toGlobal(room, { x: actor.x, z: actor.z }), toGlobal(room, target))) {
+    pendingLessonSearchPoint = null;
+    pendingLessonRescue = null;
+    addLog('无法自动靠近，请用 WASD 或方向键走到目标旁边。', 'danger');
+  } else {
+    showCaption('消防员', request.kind === 'search' ? '正在接近搜索点。到位后按 E 或点击排查。' : '正在靠近被困者。到位后按住 E 牵引。');
+    updateHud();
+  }
+}
+
 /** 教学动作按钮；具体按钮由 renderLessonActions 按阶段给出。 */
 function runLessonAction(action: string): void {
   if (!lessonRole || ended) return;
-  if (lessonTimedAction) return;
   if (action === 'alarm' || action === 'radio') {
     openLessonAlarm();
     return;
@@ -934,13 +1029,32 @@ function runLessonAction(action: string): void {
     return;
   }
   if (action === 'search-corners') {
+    if (autoWalk && pendingLessonSearchPoint) return;
     if (currentRoom !== 'room-202-F1') {
       addLog('进入 202 后才能排查角落。', 'danger');
       return;
     }
-    lessonTimedAction = { kind: 'search-corners', elapsed: 0, duration: 3.2 };
-    showCaption('消防员', '低姿沿墙搜索：先看床下，再查柜侧和窗帘后。');
-    updateHud();
+    const point = nearestSearchPoint(LESSON_SEARCH_POINTS, lessonSearchedPoints, actor, 1.8);
+    if (point) {
+      pendingLessonSearchPoint = null;
+      if (searchProgress?.id !== point.id) searchProgress = null;
+      searchHold = true;
+      return;
+    }
+    const next = LESSON_SEARCH_POINTS.find((item) => !lessonSearchedPoints.has(item.id));
+    if (next) beginLessonApproach({ kind: 'search', pointId: next.id });
+    return;
+  }
+  if (action.startsWith('search-point:')) {
+    const point = LESSON_SEARCH_POINTS.find((item) => item.id === action.slice('search-point:'.length));
+    if (!point || lessonSearchedPoints.has(point.id)) return;
+    if (Math.hypot(point.x - actor.x, point.z - actor.z) > 1.8) {
+      beginLessonApproach({ kind: 'search', pointId: point.id });
+      return;
+    }
+    if (searchProgress?.id !== point.id) searchProgress = null;
+    searchHold = true;
+    pendingLessonSearchPoint = null;
     return;
   }
   if (action === 'mark-search') {
@@ -1022,6 +1136,7 @@ function runLessonAction(action: string): void {
   }
   if (action === 'lesson-rescue-a' || action === 'lesson-rescue-b') {
     const id = action === 'lesson-rescue-a' ? 'lesson-202-a' : 'lesson-202-b';
+    if (autoWalk && pendingLessonRescue === id) return;
     const resident = crowd?.residents.find((item) => item.id === id);
     if (!resident) return;
     if (!lessonCornersChecked || !lessonMarked202) {
@@ -1029,21 +1144,16 @@ function runLessonAction(action: string): void {
       return;
     }
     const distance = Math.hypot(resident.x - actor.x, resident.z - actor.z);
-    if (distance > 1.45) {
-      const room = floorPlan?.byId[currentRoom];
-      if (!room) return;
-      pendingLessonRescue = id;
-      const target = toGlobal(room, {
-        x: Math.max(-2.5, Math.min(2.5, resident.x - 0.85)),
-        z: Math.max(-2.5, Math.min(2.5, resident.z)),
-      });
-      if (!startAutoWalk(toGlobal(room, { x: actor.x, z: actor.z }), target)) {
-        pendingLessonRescue = null;
-        addLog('无法靠近被困者，请手动走到其身边。', 'danger');
-      }
+    if (distance > 1.35) {
+      beginLessonApproach({ kind: 'rescue', residentId: id });
       return;
     }
-    handleRescue(id, resident.health <= 0 ? 'carry' : 'lead');
+    // 到位后先进入持续牵引；重复点击同一人不会清空已有进度。
+    pendingLessonRescue = null;
+    if (rescueHold && rescueProgress?.id === id) return;
+    rescueHold = true;
+    rescueProgress = rescueProgress?.id === id ? rescueProgress : null;
+    showCaption('消防员', `正在牵引${residentDisplayName(resident)}，保持位置；移动可中断。`);
   }
 }
 
@@ -1061,16 +1171,48 @@ function lessonActionButton(
   </button>`;
 }
 
-function finishLessonCornerSearch(): void {
-  lessonCornersChecked = true;
-  for (const resident of crowd?.residents ?? []) {
-    if (!resident.rescued) resident.hidden = false;
+function finishLessonSearchPoint(point: SearchPoint): void {
+  if (currentRoom !== 'room-202-F1' || lessonSearchedPoints.has(point.id)) return;
+  lessonSearchedPoints.add(point.id);
+  pendingLessonSearchPoint = null;
+  const discovered = point.id === 'cabinet';
+  if (discovered) {
+    const hidden = crowd?.residents.find((item) => item.id === 'lesson-202-b');
+    if (hidden && !hidden.rescued) hidden.hidden = false;
   }
-  rememberLessonAction('search:202-complete');
-  showCaption('消防员', '角落排查完成，发现一名躲藏者。先做搜索标记，再逐一牵引交接。');
-  addLog('已检查床下、柜侧和窗帘后：发现一名躲藏者。', 'ok');
+  const remaining = LESSON_SEARCH_POINTS.filter((item) => !lessonSearchedPoints.has(item.id)).length;
+  addLog(`已排查${point.label}。${LESSON_POINT_DISCOVERY[point.id] ?? ''}`, 'ok');
+  showCaption('消防员', LESSON_POINT_DISCOVERY[point.id] ?? `${point.label}已排查。`);
+  if (remaining === 0) {
+    lessonCornersChecked = true;
+    rememberLessonAction('search:202-complete');
+    showCaption('消防员', '三处点位排查完成。先在门口做搜索标记，再靠近被困者实施牵引。');
+    addLog('202 搜索完成：柜侧、沙发后、桌下均已检查。', 'ok');
+  }
   syncResidents();
   updateHud();
+}
+
+function lessonNearestSearch(): SearchPoint | null {
+  if (!isLesson || lessonRole !== 'firefighter' || currentRoom !== 'room-202-F1') return null;
+  return nearestSearchPoint(LESSON_SEARCH_POINTS, lessonSearchedPoints, actor, 1.8);
+}
+
+function updateLessonSearch(dt: number): boolean {
+  const point = lessonNearestSearch();
+  if (!searchHold || !point || movement.vector()) {
+    searchHold = false;
+    searchProgress = null;
+    return false;
+  }
+  const next = advanceSearchProgress(searchProgress, point, dt);
+  searchProgress = next.progress;
+  if (next.completed) {
+    searchHold = false;
+    searchProgress = null;
+    finishLessonSearchPoint(next.completed);
+  }
+  return true;
 }
 
 /** 路线是真实可执行的下一步；教学卡内按钮避免玩家在多个旧路线按钮间猜选。 */
@@ -1108,8 +1250,10 @@ function renderLessonActions(): void {
 
   let actions = '';
   let guide = '';
-  const searching = lessonTimedAction?.kind === 'search-corners';
-  const traveling = Boolean(transitAction || stairWalk || autoWalk || searching);
+  const searchTarget = at202 ? lessonNearestSearch() : null;
+  const searching = Boolean(searchProgress);
+  const searchRemaining = LESSON_SEARCH_POINTS.filter((point) => !lessonSearchedPoints.has(point.id)).length;
+  const traveling = Boolean(transitAction || stairWalk || autoWalk);
 
   if (lessonRole === 'resident') {
     const alarmComplete = ['alarm:address', 'alarm:floor-fire', 'alarm:trapped'].every(
@@ -1192,25 +1336,31 @@ function renderLessonActions(): void {
       if (at202) {
         const allRescued = allCrowdRescued;
         guide = !lessonCornersChecked
-          ? '先排查房间角落，再完成搜索标记。'
+          ? searchTarget
+            ? `已到${searchTarget.label}：按住 E 或“开始排查”，检查此处。`
+            : `近距离排查 202 的三个位置，还剩 ${searchRemaining} 处；可走近后按 E。`
           : !lessonMarked202
-            ? '完成搜索标记后，再逐一牵引两名被困者并到门口交接。'
+            ? '三处已排查。先完成门口搜索标记，再逐一靠近、牵引并交接两名被困者。'
             : allRescued
               ? '两名被困者均已交接，报告返程并撤回一层。'
-              : '靠近并牵引被困者；已带离者先确认交接。两人都交接后返程。';
+              : '靠近被困者并按住 E 牵引；带至门口后按 E 或点击“确认交接”。';
         actions += [
           !lessonCornersChecked
-            ? lessonActionButton(
-                'search-corners',
-                searching ? '正在排查角落…' : '排查 202 各个角落',
-                searching
-                  ? `搜索进度 ${Math.round(
-                      (clamp01((lessonTimedAction?.elapsed ?? 0) / (lessonTimedAction?.duration ?? 1))) * 100
-                    )}%`
-                  : '床下 · 柜侧 · 窗帘后',
-                true,
-                searching
-              )
+            ? searchTarget
+              ? lessonActionButton(
+                  'search-corners',
+                  `排查${searchTarget.label}<span class="lesson-search-pct"></span>`,
+                  searching ? '保持位置；移动可中断' : '按住 E / 点击开始；移动可中断',
+                  true
+                )
+              : lessonActionButton(
+                  'search-corners',
+                  pendingLessonSearchPoint
+                    ? `前往${LESSON_SEARCH_POINTS.find((point) => point.id === pendingLessonSearchPoint)?.label ?? '搜索点'}`
+                    : `寻找下一处搜索点（剩 ${searchRemaining} 处）`,
+                  '自动走到位置；也可用 WASD 靠近后按 E',
+                  true
+                )
             : '',
           lessonCornersChecked && !lessonMarked202
             ? lessonActionButton('mark-search', '完成搜索标记', '避免遗漏与重复进入', true)
@@ -1227,7 +1377,7 @@ function renderLessonActions(): void {
                   : lessonActionButton(
                       `lesson-rescue-${item.id.endsWith('a') ? 'a' : 'b'}`,
                       `靠近并牵引${item.id.endsWith('a') ? '被困者 A' : '被困者 B'}`,
-                      '靠近后自动救援'
+                      '到位后按住 E 牵引 · 移动可中断'
                     )
               )
             : []),
@@ -1261,10 +1411,14 @@ function renderLessonActions(): void {
     allCrowdRescued,
     escorted,
     Object.keys(lessonProgress.actions).sort().join(','),
-    residentRows.map(({ item }) => `${item.id}:${item.escorted}:${item.x.toFixed(1)}:${item.z.toFixed(1)}`).join('|'),
+    residentRows.map(({ item }) => `${item.id}:${item.escorted}`).join('|'),
     guide,
     actions,
-    searching ? Math.floor((lessonTimedAction?.elapsed ?? 0) * 5) : '',
+    searching ? 'searching' : 'idle',
+    rescueProgress?.id ?? '',
+    [...lessonSearchedPoints].join(','),
+    pendingLessonSearchPoint ?? '',
+    pendingLessonRescue ?? '',
   ].join('§');
   if (sig !== lessonActionsSig) {
     lessonActionsSig = sig;
@@ -1277,10 +1431,16 @@ function renderLessonActions(): void {
     box.innerHTML = `<p class="lesson-guide">${guide}</p><div class="lesson-action-buttons">${actions}</div>${manualHint}`;
     box.hidden = false;
   }
+  const searchPct = box.querySelector<HTMLElement>('.lesson-search-pct');
+  if (searchPct) {
+    searchPct.textContent = searching
+      ? ` ${Math.round(clamp01((searchProgress?.elapsed ?? 0) / (searchProgress?.duration ?? 1)) * 100)}%`
+      : '';
+  }
   document.body.classList.toggle('lesson-traveling', traveling);
   const travelingGuide = traveling
     ? searching
-      ? '正在逐格搜索：床下、柜侧、窗帘后……'
+      ? `正在排查${searchTarget?.label ?? '搜索点'}……`
       : stairWalk
         ? '正在沿楼梯移动，注意脚下与烟层……'
         : autoWalk
@@ -1348,14 +1508,21 @@ function lessonRoomName(roomId: string): string | null {
 function lessonRescueUpdate(): void {
   if (!pendingLessonRescue || autoWalk || transitAction || stairWalk) return;
   const id = pendingLessonRescue;
-  pendingLessonRescue = null;
   const resident = crowd?.residents.find((item) => item.id === id);
-  if (!resident || resident.rescued) return;
+  if (!resident || resident.rescued) {
+    pendingLessonRescue = null;
+    return;
+  }
   if (Math.hypot(resident.x - actor.x, resident.z - actor.z) > 1.6) {
+    pendingLessonRescue = null;
     addLog('还没靠近被困者，请继续走到其身边。', 'danger');
     return;
   }
-  handleRescue(id, resident.health <= 0 ? 'carry' : 'lead');
+  pendingLessonRescue = null;
+  rescueHold = false;
+  rescueProgress = null;
+  showCaption('消防员', `已靠近${residentDisplayName(resident)}。按住 E 或再次点击“开始牵引”。`);
+  updateHud();
 }
 
 function lessonOnEscortConfirmed(id: string): void {
@@ -1754,14 +1921,26 @@ function startSceneRescue(): boolean {
     residents.map((resident) => ({ ...resident, discovered: findResident(resident, actor) })),
     actor
   );
-  const escorted = household
+  const escorted = household || isLesson
     ? nearestEscorted(residents, actor, ZONE_EXIT, CONFIRM_RADIUS)
     : null;
-  if (!target && !escorted) return false;
+  if (escorted) {
+    // 门口已有待交接者时，E 优先确认，不会被旁边另一名未救居民抢走。
+    handleConfirm(escorted.id);
+    return true;
+  }
+  if (!target) {
+    if (lessonNearestSearch()) {
+      searchHold = true;
+      searchProgress = null;
+      stopAutoWalk();
+      return true;
+    }
+    return false;
+  }
   rescueHold = true;
   rescueProgress = null;
   stopAutoWalk();
-  if (escorted && !target) handleConfirm(escorted.id);
   return true;
 }
 
@@ -1787,6 +1966,8 @@ window.addEventListener('keyup', (event) => {
   if (event.code === 'KeyE') {
     rescueHold = false;
     rescueProgress = null;
+    searchHold = false;
+    searchProgress = null;
   }
 });
 window.addEventListener('blur', stopSceneActions);
@@ -1815,6 +1996,8 @@ if (rescueButton) {
   });
   const end = (): void => {
     rescueHold = false;
+    searchHold = false;
+    searchProgress = null;
   };
   rescueButton.addEventListener('pointerup', end);
   rescueButton.addEventListener('pointercancel', end);
@@ -1893,14 +2076,29 @@ function updateSceneActions(dt: number): boolean {
   }
   const crowdNow = activeCrowd();
   const residents = crowdNow?.residents ?? [];
+  if (isLesson && lessonRole === 'firefighter' && currentRoom === 'room-202-F1') {
+    if (updateLessonSearch(dt)) return true;
+  }
+  // 移动优先于持续动作：按方向键立即中断救援，避免角色被“吸”在居民身边。
+  if (rescueHold && movement.vector()) {
+    rescueHold = false;
+    rescueProgress = null;
+    return false;
+  }
   const target = nearestResident(
     residents.map((resident) => ({ ...resident, discovered: findResident(resident, actor) })),
     actor
   );
-  const escorted = household
+  const escorted = household || isLesson
     ? nearestEscorted(residents, actor, ZONE_EXIT, CONFIRM_RADIUS)
     : null;
 
+  if (rescueHold && escorted) {
+    rescueHold = false;
+    rescueProgress = null;
+    handleConfirm(escorted.id);
+    return false;
+  }
   if (rescueHold && target) {
     const next = advanceRescueProgress(rescueProgress, target, dt);
     rescueProgress = next.progress;
@@ -1908,19 +2106,29 @@ function updateSceneActions(dt: number): boolean {
       rescueHold = false;
       rescueProgress = null;
       handleRescue(target.id, target.verb);
+      if (isLesson) showCaption('消防员', '已接上被困者。带至门口，按 E 或点击“确认交接”。');
     }
     return true;
-  }
-  if (rescueHold && escorted) {
-    rescueHold = false;
-    handleConfirm(escorted.id);
-    return false;
   }
   if (rescueHold && !target) {
     rescueHold = false;
     rescueProgress = null;
   }
   if (!rescueHold) rescueProgress = null;
+
+  // 教学牵引：已带离者在玩家身后排队跟随，到门口附近停下等待交接。
+  if (isLesson) {
+    const heading = stage3d?.actorHeading() ?? actorHeading ?? 0;
+    const escortedResidents = residents.filter((item) => item.escorted && !item.rescued && !item.dead);
+    escortedResidents.forEach((resident, index) => {
+      const targetPoint = residentFollowPoint(actor, heading, index);
+      const atExit = Math.hypot(actor.x - ZONE_EXIT.x, actor.z - ZONE_EXIT.z) <= CONFIRM_RADIUS;
+      const destination = atExit ? { x: ZONE_EXIT.x + 0.65 + index * 0.45, z: ZONE_EXIT.z + 0.8 + index * 0.4 } : targetPoint;
+      const follow = 1 - Math.exp(-8 * dt);
+      resident.x += (destination.x - resident.x) * follow;
+      resident.z += (destination.z - resident.z) * follow;
+    });
+  }
 
   if (!spraying) {
     sprayAccumulator = 0;
@@ -2008,6 +2216,7 @@ function sceneActionState(): {
   resident: RescueTarget | null;
   escorted: boolean;
   progress: RescueProgress | null;
+  searchProgress: SearchProgress | null;
   spraying: boolean;
   tool: SceneTool;
   hint: string;
@@ -2022,11 +2231,12 @@ function sceneActionState(): {
         )
       : null,
     escorted: Boolean(
-      household &&
+      (household || isLesson) &&
         sceneCanAct() &&
         nearestEscorted(residents, actor, ZONE_EXIT, CONFIRM_RADIUS)
     ),
     progress: rescueProgress,
+    searchProgress,
     spraying: spraying && sceneCanAct(),
     tool: sceneTool,
     hint: sceneHint,
@@ -2347,8 +2557,8 @@ function advanceWorld(dt: number, stepCrowdNow = true): void {
   } else if (stepCrowdNow && crowd) {
     const timeScale = isLesson && lessonRole === 'firefighter' ? 0.25 : 1;
     stepCrowd(crowd, roomOf(def.targetRoom), dt * timeScale, (resident) => {
-      // 仅消防教学关：躲藏者被发现前暂停伤情累积；旧模式保持原人群模型。
-      return !isLesson || !resident.hidden || resident.carried || resident.rescued;
+      // 教学关仅让被困者保持位置；烟热伤害仍由 resident 模型正常结算。
+      return true;
     });
   }
   stepDirector(director, def.building, dt);
@@ -2715,7 +2925,7 @@ function lessonAccessGate(link: RoomLink, proceed: () => void): void {
 }
 
 function takeRoute(index: number): void {
-  if (ended || quizOpen || fadeLock || transitAction || stairWalk || lessonTimedAction) return;
+  if (ended || quizOpen || fadeLock || transitAction || stairWalk) return;
   const route = routes[index];
   if (!route) return;
 
@@ -3376,7 +3586,7 @@ let fadeLock = false;
 
 /** 当前正在接近或路线规划中的下一条通道；没有路线时返回 null。 */
 function nextLink(): RoomLink | null {
-  if (ended || transitAction || stairWalk || lessonTimedAction) return null;
+  if (ended || transitAction || stairWalk) return null;
   if (pendingTransitLink) return pendingTransitLink;
   if (currentRoom === targetRoom()) return null;
   return routes[0]?.steps[0] ?? null;
@@ -3420,11 +3630,11 @@ function exitVerb(kind: RoomLink['kind']): string {
 function updateInteract(): void {
   if (!stage3d) return;
   ensureFloorPlan();
-  const link = quizOpen || ended || fadeLock || transitAction || stairWalk || lessonTimedAction ? null : nextLink();
+  const link = quizOpen || ended || fadeLock || transitAction || stairWalk ? null : nextLink();
   if (interactButton) {
     interactButton.classList.toggle(
       'show',
-      !transitAction && !stairWalk && !lessonTimedAction && !ended && !quizOpen && !fadeLock
+      !transitAction && !stairWalk && !ended && !quizOpen && !fadeLock
     );
   }
   if (transitAction || stairWalk) {
@@ -3440,10 +3650,23 @@ function updateInteract(): void {
   const sceneRescueLabel = document.getElementById('scene-rescue-label');
   const sceneRescueProgress = document.getElementById('scene-rescue-progress') as HTMLProgressElement | null;
   if (sceneRescue && sceneRescueLabel) {
-    const show = Boolean(scene.resident || scene.escorted || scene.progress);
+    const searchTarget = lessonNearestSearch();
+    const show = Boolean(scene.resident || scene.escorted || scene.progress || searchTarget);
     sceneRescue.classList.toggle('show', show);
     sceneRescue.setAttribute('aria-hidden', String(!show));
-    if (scene.progress) {
+    if (scene.searchProgress && searchTarget) {
+      sceneRescueLabel.textContent = `正在排查${searchTarget.label}… ${Math.round(
+        clamp01(scene.searchProgress.elapsed / scene.searchProgress.duration) * 100
+      )}%`;
+      if (sceneRescueProgress) {
+        sceneRescueProgress.hidden = false;
+        sceneRescueProgress.max = 1;
+        sceneRescueProgress.value = clamp01(scene.searchProgress.elapsed / scene.searchProgress.duration);
+      }
+    } else if (searchTarget) {
+      sceneRescueLabel.textContent = `排查${searchTarget.label} · 按住 E`;
+      if (sceneRescueProgress) sceneRescueProgress.hidden = true;
+    } else if (scene.progress) {
       sceneRescueLabel.textContent = scene.progress.verb === 'carry' ? '背起中…' : '扶起中…';
       if (sceneRescueProgress) {
         sceneRescueProgress.hidden = false;
@@ -3932,6 +4155,15 @@ function handleConfirm(id: string): void {
 
   const displayName = residentDisplayName({ id });
   if (result.ok) {
+    if (isLesson) {
+      const resident = crowdNow.residents.find((item) => item.id === id);
+      if (resident) {
+        // 交接后立即退出牵引队列，避免模型继续站在门口跟随。
+        resident.escorted = false;
+        resident.carried = false;
+      }
+      showCaption('消防员', `${displayName} 已交给急救组。返回继续搜索或报告返程。`);
+    }
     addLog(`${displayName} 已送达门口`, 'ok');
     if (isLesson) lessonOnEscortConfirmed(id);
   } else {
@@ -4217,7 +4449,8 @@ function restoreFromSave(save: GameSave): void {
   activePathLinkId = null;
   transitAction = null;
   stairWalk = null;
-  lessonTimedAction = null;
+  searchHold = false;
+  searchProgress = null;
   pendingConfirmId = null;
   accessFeetY = null;
   moveVelocity = { x: 0, z: 0 };
@@ -4396,6 +4629,10 @@ function clearAutoPathOnly(): void {
 
 function stopAutoWalk(): void {
   clearAutoPathOnly();
+  if (isLesson) {
+    pendingLessonSearchPoint = null;
+    pendingLessonRescue = null;
+  }
   if (isLesson && pendingEncounterLink) return;
   routeQueue = [];
   pendingTransitLink = null;
@@ -4442,6 +4679,26 @@ function handleCanvasPick(ndc: { x: number; y: number }): void {
 /** 自动行走一帧：返回世界方向，并处理接近门洞时自动开门。 */
 function stepAutoWalk(dt: number): { x: number; z: number } | null {
   if (!autoWalk || !floorPlan) return null;
+  // 搜索/救援只要求进入交互半径；目标在家具旁时不必精确走到不可达坐标。
+  if (pendingLessonSearchPoint) {
+    const point = LESSON_SEARCH_POINTS.find((item) => item.id === pendingLessonSearchPoint);
+    if (point && Math.hypot(point.x - actor.x, point.z - actor.z) <= 1.65) {
+      clearAutoPathOnly();
+      pendingLessonSearchPoint = null;
+      searchProgress = null;
+      showCaption('消防员', `已到${point.label}。按住 E 或点击“排查${point.label}”开始。`);
+      updateHud();
+      return null;
+    }
+  }
+  if (pendingLessonRescue) {
+    const resident = crowd?.residents.find((item) => item.id === pendingLessonRescue);
+    if (resident && Math.hypot(resident.x - actor.x, resident.z - actor.z) <= 1.25) {
+      clearAutoPathOnly();
+      lessonRescueUpdate();
+      return null;
+    }
+  }
   if (autoIndex >= autoPath.length) {
     clearAutoPathOnly();
     if (isLesson) {
@@ -4522,18 +4779,7 @@ function updateWorld(dt: number): void {
   ensureFloorPlan();
   const transitAtFrameStart = Boolean(transitAction || stairWalk);
 
-  if (lessonTimedAction) {
-    // 搜索是持续动作而不是瞬间标记：锁停移动，按真实帧时间推进，HUD 显示进度。
-    lessonTimedAction.elapsed += dt;
-    routeQueue = routeQueueAfterMovement(routeQueue, movement.vector());
-    moveVelocity = { x: 0, z: 0 };
-    lastMove = null;
-    autoFollowing = false;
-    if (lessonTimedAction.elapsed >= lessonTimedAction.duration) {
-      lessonTimedAction = null;
-      finishLessonCornerSearch();
-    }
-  } else if (transitAction) {
+  if (transitAction) {
     // 动作中按方向键只取消后续队列，不能中断当前翻窗/破拆/攀爬。
     routeQueue = routeQueueAfterMovement(routeQueue, movement.vector());
     moveVelocity = { x: 0, z: 0 };
@@ -4680,8 +4926,7 @@ function updateWorld(dt: number): void {
       pendingTransitLink &&
       !autoWalk &&
       !transitAction &&
-      !stairWalk &&
-      !lessonTimedAction
+      !stairWalk
     ) {
       const pending = pendingTransitLink;
       if (pending.kind === 'stair' && currentRoom.startsWith('stair')) {
@@ -4701,7 +4946,6 @@ function updateWorld(dt: number): void {
     lessonAutoRoute &&
     !ended &&
     !quizOpen &&
-    !lessonTimedAction &&
     !transitAction &&
     !stairWalk &&
     !autoWalk &&
@@ -4813,6 +5057,9 @@ function renderWorld(dt: number): void {
       rooms: roomStates(),
       role: lessonRole === 'resident' ? 'resident' : 'firefighter',
       lesson: isLesson,
+      searchPoints: isLesson && currentRoom === 'room-202-F1'
+        ? LESSON_SEARCH_POINTS.map((point) => ({ ...point, searched: lessonSearchedPoints.has(point.id) }))
+        : [],
       sceneAction: {
         spraying: sceneActionState().spraying,
         agent: sceneTool === 'hose' ? 'water' : 'dryPowder',

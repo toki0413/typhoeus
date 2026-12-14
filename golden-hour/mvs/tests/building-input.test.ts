@@ -46,6 +46,15 @@ describe('建筑入口移动输入', () => {
     input.dispose();
   });
 
+  it('教学弹窗关闭时清空按住的移动键，避免焦点切换后持续移动', () => {
+    const { input } = setup();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'w' }));
+    expect(input.vector()).not.toBeNull();
+    document.dispatchEvent(new Event('lesson-modal-close'));
+    expect(input.vector()).toBeNull();
+    input.dispose();
+  });
+
   it('dispose 后不再响应键盘', () => {
     const { input } = setup();
     input.dispose();

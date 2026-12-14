@@ -117,6 +117,52 @@ export function nearestEscorted(
   return residents.find((resident) => resident.escorted && !resident.rescued) ?? null;
 }
 
+export interface SearchPoint extends WorldPoint {
+  id: string;
+  label: string;
+}
+
+export const SCENE_SEARCH_REACH = 1.5;
+export const SCENE_SEARCH_SECONDS = 1.6;
+
+/** 返回当前可排查、距离最近的角落；已完成点不再提示。 */
+export function nearestSearchPoint(
+  points: readonly SearchPoint[],
+  searched: ReadonlySet<string>,
+  actor: WorldPoint,
+  reach = SCENE_SEARCH_REACH
+): SearchPoint | null {
+  let best: SearchPoint | null = null;
+  let bestDistance = Infinity;
+  for (const point of points) {
+    if (searched.has(point.id)) continue;
+    const distance = Math.hypot(point.x - actor.x, point.z - actor.z);
+    if (distance > reach || distance >= bestDistance - 1e-9) continue;
+    best = point;
+    bestDistance = distance;
+  }
+  return best;
+}
+
+export interface SearchProgress {
+  id: string;
+  elapsed: number;
+  duration: number;
+}
+
+/** 搜索进度只属于当前点；离开、换点或松键后由调用方传入 null 重置。 */
+export function advanceSearchProgress(
+  current: SearchProgress | null,
+  point: SearchPoint | null,
+  dt: number
+): { progress: SearchProgress | null; completed: SearchPoint | null } {
+  if (!point || dt <= 0) return { progress: null, completed: null };
+  const elapsed = (current?.id === point.id ? current.elapsed : 0) + dt;
+  const duration = current?.id === point.id ? current.duration : SCENE_SEARCH_SECONDS;
+  if (elapsed + 1e-9 >= duration) return { progress: null, completed: point };
+  return { progress: { id: point.id, elapsed, duration }, completed: null };
+}
+
 export interface RescueProgress {
   id: string;
   verb: 'lead' | 'carry';

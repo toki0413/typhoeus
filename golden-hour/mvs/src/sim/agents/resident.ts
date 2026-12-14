@@ -30,6 +30,8 @@ export interface ResidentState {
   carried: boolean;
   /** 已被带离原位，等待送到门口确认；旧对象缺省按 false 处理 */
   escorted: boolean;
+  /** 教学关：在原地等待救援，不自行避险，但仍承受烟热伤害。 */
+  holdPosition?: boolean;
   /** 已救出 */
   rescued: boolean;
   /** 失去意识后累计时间；超过宽限期即死亡 */
@@ -116,7 +118,7 @@ function calmestNeighbour(
 
 export function stepResident(resident: ResidentState, room: RoomState, dt: number): void {
   // 被背起、已救出或已死亡的居民受保护：不再掉血，也不自行移动
-  if (resident.rescued || resident.carried || resident.dead) return;
+  if (resident.rescued || resident.carried || resident.escorted || resident.dead) return;
   if (!Number.isFinite(dt) || dt <= 0) return;
 
   const g = worldToGrid(resident.x, resident.z);
@@ -146,6 +148,9 @@ export function stepResident(resident: ResidentState, room: RoomState, dt: numbe
 
   // 恢复意识的那一瞬重新开始计死亡宽限期
   resident.downedFor = 0;
+
+  // 教学关的等待者不自行避险，但上面的烟热伤害与昏迷结算仍正常执行。
+  if (resident.holdPosition) return;
 
   // 躲藏居民不移动，心情固定为 hidden
   if (resident.hidden) {

@@ -83,6 +83,8 @@ export interface ThirdPersonSyncInput {
   role?: 'resident' | 'firefighter';
   /** 教学关：更积极地淡出让门外镜头看不到室内的墙段。 */
   lesson?: boolean;
+  /** 近距离搜索点的局部坐标与完成状态。 */
+  searchPoints?: Array<{ id: string; x: number; z: number; label: string; searched: boolean }>;
 }
 
 /** 点击拾取结果：地面点、所在房间，或点中的门。 */
@@ -896,22 +898,50 @@ export function createThirdPersonStage(
   });
 
   // —— 场景内救援：已带离居民跟随/背负，不占普通居民标记槽位 ——
-  const escortRoot = new THREE.Group();
-  scene.add(escortRoot);
-  const escortBody = new THREE.Mesh(
-    new THREE.CapsuleGeometry(0.19, 0.58, 6, 10),
-    new THREE.MeshStandardMaterial({ color: 0xd08a63, roughness: 0.88 })
-  );
-  escortBody.position.y = 0.72;
-  escortBody.castShadow = true;
-  escortRoot.add(escortBody);
-  const escortHead = new THREE.Mesh(
-    new THREE.SphereGeometry(0.17, 12, 10),
-    new THREE.MeshStandardMaterial({ color: 0xe0b08c, roughness: 0.8 })
-  );
-  escortHead.position.y = 1.28;
-  escortRoot.add(escortHead);
-  escortRoot.visible = false;
+  const makeEscortVisual = (): { root: THREE.Group; body: THREE.Mesh; head: THREE.Mesh } => {
+    const root = new THREE.Group();
+    const body = new THREE.Mesh(
+      new THREE.CapsuleGeometry(0.19, 0.58, 6, 10),
+      new THREE.MeshStandardMaterial({ color: 0xd08a63, roughness: 0.88 })
+    );
+    body.position.y = 0.72;
+    body.castShadow = true;
+    root.add(body);
+    const head = new THREE.Mesh(
+      new THREE.SphereGeometry(0.17, 12, 10),
+      new THREE.MeshStandardMaterial({ color: 0xe0b08c, roughness: 0.8 })
+    );
+    head.position.y = 1.28;
+    root.add(head);
+    root.visible = false;
+    scene.add(root);
+    return { root, body, head };
+  };
+  const escortVisuals = [makeEscortVisual(), makeEscortVisual(), makeEscortVisual(), makeEscortVisual()];
+
+  // —— 教学近距搜索点：地面圆环 + 光柱，完成后变暗绿 ——
+  const searchVisuals = new Map<string, THREE.Group>();
+  function ensureSearchVisual(id: string): THREE.Group {
+    const existing = searchVisuals.get(id);
+    if (existing) return existing;
+    const group = new THREE.Group();
+    const ring = new THREE.Mesh(
+      new THREE.RingGeometry(0.42, 0.56, 28),
+      new THREE.MeshBasicMaterial({ color: 0xe5b567, transparent: true, opacity: 0.8, side: THREE.DoubleSide, depthWrite: false })
+    );
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.y = 0.025;
+    group.add(ring);
+    const beam = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.08, 0.28, 1.25, 12, 1, true),
+      new THREE.MeshBasicMaterial({ color: 0xe5b567, transparent: true, opacity: 0.09, side: THREE.DoubleSide, depthWrite: false })
+    );
+    beam.position.y = 0.64;
+    group.add(beam);
+    roomGroup.add(group);
+    searchVisuals.set(id, group);
+    return group;
+  }
 
   // —— 持续喷射：一条细水柱或一团干粉雾 ——
   const sprayRoot = new THREE.Group();
@@ -1703,6 +1733,21 @@ export function createThirdPersonStage(
       (mesh.material as THREE.MeshStandardMaterial).color.setHex(MARKER_COLORS[marker.state]);
     }
 
+    const activeSearchIds = new Set<string>();
+    for (const point of input.searchPoints ?? []) {
+      if (currentRoomId !== 'room-202-F1') continue;
+      activeSearchIds.add(point.id);
+      const visual = ensureSearchVisual(point.id);
+      visual.visible = true;
+      visual.position.set(point.x, 0, point.z);
+      const ring = visual.children[0] as THREE.Mesh<THREE.RingGeometry, THREE.MeshBasicMaterial>;
+      ring.material.color.setHex(point.searched ? 0x6fbf9a : 0xe5b567);
+      ring.material.opacity = point.searched ? 0.32 : 0.72 + Math.sin(performance.now() * 0.004) * 0.14;
+    }
+    for (const [id, visual] of searchVisuals) {
+      if (!activeSearchIds.has(id)) visual.visible = false;
+    }
+
     updateSceneActionVisuals(input.sceneAction, px, pz, groundY, dt);
     updateCamera(px, pz, cameraDt, snap, eye, groundY);
   }
@@ -1715,29 +1760,27 @@ export function createThirdPersonStage(
     dt: number
   ): void {
     if (!action) {
-      escortRoot.visible = false;
+      for (const visual of escortVisuals) visual.root.visible = false;
       sprayRoot.visible = false;
       return;
     }
-    const follower = action.residents.find(
-      (item) => item.escorted && !item.rescued && !item.dead
-    );
-    escortRoot.visible = Boolean(follower);
-    if (follower) {
-      // 逻辑层的 escorted 不再自行移动；视图用跟随位置保证居民跟在身后。
-      const followDistance = 1.75;
-      const side = 0.85;
-      const tx = px + Math.cos(heading) * -followDistance + Math.sin(heading) * side;
-      const tz = pz + Math.sin(heading) * -followDistance + Math.cos(heading) * side;
-      const blend = 1 - Math.exp(-8 * dt);
-      if (escortRoot.position.lengthSq() < 0.01) escortRoot.position.set(tx, groundY, tz);
-      escortRoot.position.x += (tx - escortRoot.position.x) * blend;
-      escortRoot.position.z += (tz - escortRoot.position.z) * blend;
-      escortRoot.position.y = groundY;
-      escortRoot.rotation.set(0, heading, 0);
-      escortBody.rotation.x = 0;
-      escortHead.position.set(0, 1.28, 0);
-    }
+    for (const visual of escortVisuals) visual.root.visible = false;
+    const followers = action.residents.filter((item) => item.escorted && !item.rescued && !item.dead);
+    followers.slice(0, escortVisuals.length).forEach((follower, index) => {
+      const visual = escortVisuals[index];
+      visual.root.visible = true;
+      // 主逻辑已维护跟随坐标；渲染层只做平滑，避免模拟位置和画面各走一套。
+      const tx = roomCenter.x + follower.x;
+      const tz = roomCenter.z + follower.z;
+      const blend = 1 - Math.exp(-10 * dt);
+      if (visual.root.position.lengthSq() < 0.01) visual.root.position.set(tx, groundY, tz);
+      visual.root.position.x += (tx - visual.root.position.x) * blend;
+      visual.root.position.z += (tz - visual.root.position.z) * blend;
+      visual.root.position.y = groundY;
+      visual.root.rotation.set(0, heading, 0);
+      visual.body.rotation.x = 0;
+      visual.head.position.set(0, 1.28, 0);
+    });
 
     sprayVisualAmount += (((action.spraying ? 1 : 0) - sprayVisualAmount) * (1 - Math.exp(-16 * dt)));
     hitPulseVisual = Math.max(0, hitPulseVisual - dt * 4.5);

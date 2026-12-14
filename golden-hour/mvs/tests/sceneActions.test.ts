@@ -5,6 +5,8 @@ import {
   consumeSprayTicks,
   nearestEscorted,
   nearestResident,
+  nearestSearchPoint,
+  advanceSearchProgress,
   sceneActionsAvailable,
   selectSprayTarget,
   type SceneResident,
@@ -77,6 +79,33 @@ describe('sceneActions rescue progress', () => {
     const state = advanceRescueProgress({ id: 'a', verb: 'lead', elapsed: 2, duration: 3 }, b, 0.1);
     expect(state.progress).toMatchObject({ id: 'b', elapsed: 0.1 });
     expect(advanceRescueProgress(state.progress, null, 0.1).progress).toBeNull();
+  });
+});
+
+describe('sceneActions close search', () => {
+  const points = [
+    { id: 'bed', x: 1.4, z: -1.5, label: '床下' },
+    { id: 'cabinet', x: -1.7, z: -1.6, label: '柜侧' },
+    { id: 'window', x: 1.8, z: 1.6, label: '窗帘后' },
+  ];
+
+  it('只在未搜索点的交互距离内返回最近目标', () => {
+    expect(nearestSearchPoint(points, new Set(), { x: 1.4, z: -1.5 })?.id).toBe('bed');
+    expect(nearestSearchPoint(points, new Set(), { x: 0, z: 0 })).toBeNull();
+    expect(nearestSearchPoint(points, new Set(['bed']), { x: 1.4, z: -1.5 })).toBeNull();
+  });
+
+  it('搜索进度按点独立累计，离开或换点不会沿用完成状态', () => {
+    const point = points[0];
+    let state = advanceSearchProgress(null, point, 0.5);
+    expect(state.progress).toMatchObject({ id: 'bed', elapsed: 0.5 });
+    state = advanceSearchProgress(state.progress, point, 1.4);
+    expect(state.completed?.id).toBe('bed');
+    expect(state.progress).toBeNull();
+
+    const other = advanceSearchProgress(state.progress, points[1], 0.2);
+    expect(other.progress?.id).toBe('cabinet');
+    expect(advanceSearchProgress(other.progress, null, 1).progress).toBeNull();
   });
 });
 

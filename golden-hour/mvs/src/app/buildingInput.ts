@@ -49,11 +49,22 @@ export function createMovementInput(
   const onKeyUp = (event: KeyboardEvent): void => {
     held.delete(event.key.toLowerCase());
   };
+  const clearHeld = (): void => held.clear();
+  const onVisibility = (): void => {
+    if (doc.visibilityState === 'hidden') held.clear();
+  };
 
   win.addEventListener('keydown', onKeyDown);
   win.addEventListener('keyup', onKeyUp);
+  // 弹窗会改变焦点；窗口失焦时收不到 keyup，必须清空，避免角色一直走。
+  win.addEventListener('blur', clearHeld);
+  doc.addEventListener('visibilitychange', onVisibility);
+  doc.addEventListener('lesson-modal-close', clearHeld);
   cleanups.push(() => win.removeEventListener('keydown', onKeyDown));
   cleanups.push(() => win.removeEventListener('keyup', onKeyUp));
+  cleanups.push(() => win.removeEventListener('blur', clearHeld));
+  cleanups.push(() => doc.removeEventListener('visibilitychange', onVisibility));
+  cleanups.push(() => doc.removeEventListener('lesson-modal-close', clearHeld));
 
   for (const button of doc.querySelectorAll<HTMLButtonElement>('#move-pad [data-move]')) {
     const key = BUTTON_KEYS[button.dataset.move ?? ''];

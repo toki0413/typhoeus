@@ -32,6 +32,42 @@ describe('居民避险行为', () => {
     expect(resident.mood).not.toBe('unconscious');
   });
 
+  it('等待交接的被牵引居民不再自行避险移动', () => {
+    const room = createRoom();
+    for (let y = 0; y < room.config.rows; y++) {
+      for (let x = 0; x < room.config.cols; x++) {
+        const cell = cellAt(room, x, y);
+        cell.smoke = (x / (room.config.cols - 1)) * 0.9;
+        cell.heat = 0;
+      }
+    }
+    const resident = createResident('r1', 2, 0);
+    resident.panic = 0.6;
+    resident.escorted = true;
+
+    for (let i = 0; i < 20; i++) stepResident(resident, room, 0.1);
+
+    expect(resident.x).toBe(2);
+    expect(resident.z).toBe(0);
+  });
+
+  it('原地等待的教学居民不自行移动，但仍承受烟热伤害', () => {
+    const room = createRoom();
+    for (const cell of room.cells) {
+      cell.smoke = 1;
+      cell.heat = 0;
+    }
+    const resident = createResident('r1', 0, 0);
+    resident.holdPosition = true;
+    const before = resident.health;
+
+    stepResident(resident, room, 0.1);
+
+    expect(resident.x).toBe(0);
+    expect(resident.z).toBe(0);
+    expect(resident.health).toBeLessThan(before);
+  });
+
   it('躲藏居民只在搜索半径内被发现', () => {
     const resident = createResident('r1', 0, 0);
     resident.hidden = true;

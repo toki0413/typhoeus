@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { createResident } from '../src/sim/agents/resident';
 import { createActor } from '../src/sim/spatial/actor';
-import { residentMarkers, residentVisualState } from '../src/render/residents';
+import { residentMarkers, residentVisualState, residentFollowPoint } from '../src/render/residents';
 
 describe('居民视图映射', () => {
   it('已获救的居民被过滤掉，不再作为场上标记', () => {
@@ -57,6 +57,15 @@ describe('居民视图映射', () => {
 
     expect(residentMarkers([far], actor)).toHaveLength(0);
     expect(residentMarkers([near], actor).map((marker) => marker.id)).toEqual(['near']);
+  });
+
+  it('牵引跟随点位于玩家身后，多人按队伍错位避免重叠', () => {
+    const first = residentFollowPoint({ x: 0, z: 0 }, Math.PI / 2, 0);
+    const second = residentFollowPoint({ x: 0, z: 0 }, Math.PI / 2, 1);
+    expect(first.x).toBeCloseTo(-1.35);
+    expect(first.z).toBeCloseTo(-0.55);
+    expect(second.x).toBeCloseTo(-2.15);
+    expect(second.z).toBeCloseTo(0.55);
   });
 
   it('不传 actor 时仍保留 hidden 居民', () => {
