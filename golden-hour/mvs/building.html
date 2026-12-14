@@ -1,0 +1,1752 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#0a0c0f" />
+    <link rel="icon" href="data:," />
+    <title>Phase 1 · 建筑进入 · 黄金时刻</title>
+    <style>
+      :root {
+        --bg: #0a0c0f;
+        --panel: rgba(13, 17, 22, 0.86);
+        --line: rgba(255, 255, 255, 0.1);
+        --ink: #f2efe9;
+        --muted: #9aa3ad;
+        --accent: #e5b567;
+        --danger: #e06a4a;
+        --ok: #6fbf9a;
+        --sans: "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+        --mono: ui-monospace, "SFMono-Regular", "Noto Sans Mono CJK SC", monospace;
+      }
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: var(--bg);
+        color: var(--ink);
+        font-family: var(--sans);
+        overflow: hidden;
+      }
+      /* 面板宽度按包含内边距计算，避免窄屏上右侧被裁掉。 */
+      *,
+      *::before,
+      *::after {
+        box-sizing: border-box;
+      }
+      #building-canvas {
+        position: fixed;
+        inset: 0;
+        width: 100vw;
+        height: 100vh;
+        display: block;
+      }
+      .panel {
+        position: fixed;
+        z-index: 4;
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        padding: 12px 14px;
+        box-shadow: 0 18px 45px rgba(0, 0, 0, 0.45);
+        backdrop-filter: blur(10px) saturate(1.1);
+        font: 13px/1.6 var(--sans);
+      }
+      #meters {
+        top: 14px;
+        left: 14px;
+        width: 232px;
+      }
+      #meters h1 {
+        margin: 0 0 8px;
+        font-size: 14px;
+        letter-spacing: 0.04em;
+        font-weight: 600;
+      }
+      .threat-line {
+        margin: 8px 0 0;
+        padding: 8px 10px;
+        border-left: 2px solid var(--danger);
+        background: rgba(224, 106, 74, 0.08);
+        color: var(--muted);
+        font: 12px/1.5 var(--sans);
+      }
+      #objectives {
+        display: grid;
+        gap: 6px;
+        margin: 0 0 10px;
+      }
+      .objective-row {
+        display: flex;
+        gap: 8px;
+        align-items: flex-start;
+        padding: 6px 8px;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        font: 12px/1.45 var(--sans);
+      }
+      .objective-row.done {
+        border-color: rgba(111, 191, 154, 0.45);
+      }
+      .objective-row.active {
+        border-color: rgba(229, 181, 103, 0.55);
+        background: rgba(229, 181, 103, 0.08);
+      }
+      .objective-mark {
+        font-family: var(--mono);
+        color: var(--accent);
+      }
+      .objective-row.done .objective-mark {
+        color: var(--ok);
+      }
+      .objective-body {
+        display: grid;
+        gap: 2px;
+      }
+      .objective-body b {
+        color: var(--ink);
+        font-weight: 600;
+      }
+      .objective-row.done .objective-body b {
+        color: var(--ok);
+      }
+      .objective-body small {
+        color: var(--muted);
+        font: 11px/1.4 var(--sans);
+      }
+      .row {
+        display: grid;
+        grid-template-columns: 58px 1fr;
+        align-items: baseline;
+        gap: 8px;
+        margin: 4px 0;
+        font: 12px/1.5 var(--mono);
+        color: var(--muted);
+      }
+      .row b {
+        font-weight: 500;
+        color: var(--ink);
+        word-break: break-all;
+      }
+      .row b.accent {
+        color: var(--accent);
+      }
+      #layout-select {
+        background: transparent;
+        color: var(--ink);
+        border: 1px solid var(--line);
+        border-radius: 7px;
+        font: inherit;
+        padding: 1px 4px;
+        cursor: pointer;
+      }
+      #layout-select option {
+        background: #0d1116;
+        color: var(--ink);
+      }
+      #layout-select:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
+      }
+      #routes-panel {
+        top: 14px;
+        right: 14px;
+        width: 274px;
+        max-height: calc(100vh - 28px);
+        overflow-y: auto;
+      }
+      #routes-panel h2 {
+        margin: 0 0 8px;
+        font-size: 13px;
+        letter-spacing: 0.04em;
+        font-weight: 600;
+      }
+      /* 多区域条：横向 chip，当前区域用强调色，完成用成功色。 */
+      #zones {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin: 0 0 8px;
+      }
+      #zones[hidden] {
+        display: none;
+      }
+      #zones .zone-chip {
+        display: inline-flex;
+        align-items: baseline;
+        gap: 4px;
+        padding: 3px 8px;
+        border: 1px solid var(--line);
+        border-radius: 999px;
+        color: var(--muted);
+        font: 11px/1.2 var(--sans);
+      }
+      #zones .zone-chip small {
+        color: var(--muted);
+        font: 10px/1 var(--mono);
+      }
+      #zones .zone-chip.active {
+        border-color: var(--accent);
+        color: var(--accent);
+      }
+      #zones .zone-chip.active small {
+        color: var(--accent);
+      }
+      #zones .zone-chip.done {
+        border-color: var(--ok);
+        color: var(--ok);
+      }
+      #zones .zone-chip.done small {
+        color: var(--ok);
+      }
+      #zones + h2 {
+        margin-top: 0;
+      }
+      #routes button {
+        display: block;
+        width: 100%;
+        text-align: left;
+        border: 1px solid var(--line);
+        background: rgba(255, 255, 255, 0.05);
+        color: var(--ink);
+        font: 12px/1.45 var(--sans);
+        padding: 8px 10px;
+        margin: 0 0 6px;
+        border-radius: 9px;
+        cursor: pointer;
+        transition: background 0.15s, border-color 0.15s;
+      }
+      #routes button:hover {
+        background: rgba(229, 181, 103, 0.16);
+        border-color: rgba(229, 181, 103, 0.5);
+      }
+      #routes button b {
+        font-weight: 600;
+      }
+      #routes button small {
+        display: block;
+        color: var(--muted);
+        font: 11px/1.3 var(--mono);
+        margin-top: 2px;
+      }
+      #routes .hint {
+        margin: 0;
+        color: var(--muted);
+        font: 12px/1.55 var(--sans);
+      }
+      #routes-panel h2:not(:first-child) {
+        margin-top: 12px;
+      }
+      #residents .resident-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        margin: 0 0 6px;
+        font: 12px/1.4 var(--sans);
+      }
+      #residents .resident-name {
+        color: var(--ink);
+      }
+      #residents .resident-meta {
+        color: var(--muted);
+        font: 11px/1.3 var(--mono);
+      }
+      #residents .resident-actions {
+        display: flex;
+        gap: 4px;
+      }
+      #residents button,
+      #tools button {
+        border: 1px solid var(--line);
+        background: rgba(255, 255, 255, 0.05);
+        color: var(--ink);
+        font: 11px/1 var(--sans);
+        padding: 4px 8px;
+        border-radius: 7px;
+        cursor: pointer;
+      }
+      #residents button:hover:not(:disabled),
+      #tools button:hover:not(:disabled) {
+        background: rgba(229, 181, 103, 0.16);
+        border-color: rgba(229, 181, 103, 0.5);
+      }
+      #residents button:disabled,
+      #tools button:disabled {
+        opacity: 0.35;
+        cursor: default;
+      }
+      #tools button {
+        display: block;
+        width: 100%;
+        text-align: left;
+        margin: 0 0 6px;
+      }
+      #tools button small {
+        color: var(--muted);
+        font: 11px/1.3 var(--mono);
+        margin-left: 4px;
+      }
+      #residents .hint {
+        margin: 0;
+        color: var(--muted);
+        font: 12px/1.55 var(--sans);
+      }
+      .actions {
+        display: flex;
+        gap: 6px;
+        margin-top: 10px;
+      }
+      .actions button {
+        flex: 1;
+        border: 1px solid var(--line);
+        background: rgba(255, 255, 255, 0.05);
+        color: var(--ink);
+        font: 12px/1 var(--sans);
+        padding: 10px 8px;
+        border-radius: 9px;
+        cursor: pointer;
+        transition: background 0.15s, border-color 0.15s;
+      }
+      .actions button:hover {
+        background: rgba(229, 181, 103, 0.16);
+        border-color: rgba(229, 181, 103, 0.5);
+      }
+      #log {
+        left: 14px;
+        bottom: 16px;
+        width: 340px;
+        max-height: 190px;
+        overflow: hidden;
+        font: 12px/1.55 var(--sans);
+      }
+      #log p {
+        margin: 0 0 4px;
+        color: var(--muted);
+      }
+      #log p.ok {
+        color: var(--ok);
+      }
+      #log p.danger {
+        color: var(--danger);
+      }
+      #perf {
+        right: 14px;
+        bottom: 72px;
+        color: var(--muted);
+        font: 11px/1.5 var(--mono);
+        pointer-events: none;
+      }
+      #hint {
+        left: 14px;
+        right: auto;
+        bottom: 220px;
+        width: 300px;
+        color: var(--muted);
+        font: 12px/1.5 var(--sans);
+      }
+      #hint kbd {
+        font: 11px/1 var(--mono);
+        border: 1px solid var(--line);
+        border-radius: 4px;
+        padding: 2px 5px;
+        color: var(--ink);
+        background: rgba(255, 255, 255, 0.05);
+      }
+      .scene-link {
+        margin-top: 6px;
+        font-size: 12px;
+      }
+      .scene-link a {
+        color: var(--accent);
+        text-decoration: none;
+      }
+      .scene-link a:hover {
+        text-decoration: underline;
+      }
+      .scene-link a:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
+      }
+      /* 触控/键盘通用的移动 D-pad：桌面也显示，但按钮更小。 */
+      #move-pad {
+        left: 50%;
+        bottom: 16px;
+        transform: translateX(-50%);
+        display: grid;
+        grid-template-columns: repeat(3, 38px);
+        grid-template-rows: repeat(2, 38px);
+        gap: 6px;
+        padding: 8px;
+      }
+      #move-pad button {
+        width: 38px;
+        height: 38px;
+        border: 1px solid var(--line);
+        background: rgba(255, 255, 255, 0.06);
+        color: var(--ink);
+        border-radius: 9px;
+        font: 14px/1 var(--sans);
+        cursor: pointer;
+        touch-action: none;
+        user-select: none;
+        -webkit-user-select: none;
+      }
+      #move-pad button[data-move="up"] {
+        grid-column: 2;
+        grid-row: 1;
+      }
+      #move-pad button[data-move="left"] {
+        grid-column: 1;
+        grid-row: 2;
+      }
+      #move-pad button[data-move="down"] {
+        grid-column: 2;
+        grid-row: 2;
+      }
+      #move-pad button[data-move="right"] {
+        grid-column: 3;
+        grid-row: 2;
+      }
+      #move-pad button:active {
+        background: rgba(229, 181, 103, 0.22);
+        border-color: rgba(229, 181, 103, 0.55);
+      }
+      #move-pad button:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
+      }
+      #outcome {
+        position: fixed;
+        inset: 0;
+        z-index: 9;
+        display: none;
+        place-items: center;
+        background: rgba(5, 7, 9, 0.72);
+        backdrop-filter: blur(6px);
+      }
+      #outcome.show {
+        display: grid;
+      }
+      #outcome .card {
+        width: min(460px, 88vw);
+        max-height: 88vh;
+        overflow-y: auto;
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 16px;
+        padding: 22px 24px;
+        text-align: center;
+      }
+      #outcome h2 {
+        margin: 0 0 8px;
+        font-size: 20px;
+      }
+      #outcome p {
+        color: var(--muted);
+        font: 13px/1.65 var(--sans);
+        margin: 0 0 16px;
+      }
+      #outcome button {
+        border: 1px solid var(--accent);
+        background: rgba(229, 181, 103, 0.16);
+        color: var(--accent);
+        font: 13px/1 var(--sans);
+        padding: 11px 20px;
+        border-radius: 10px;
+        cursor: pointer;
+      }
+      #outcome .debrief {
+        list-style: none;
+        margin: 0 0 16px;
+        padding: 0;
+        text-align: left;
+        max-height: 168px;
+        overflow-y: auto;
+        font: 12px/1.55 var(--sans);
+      }
+      #outcome .debrief li {
+        margin: 0 0 8px;
+        color: var(--accent);
+        word-break: break-word;
+      }
+      #outcome .debrief li b {
+        color: var(--ink);
+        font: 11px/1 var(--mono);
+        margin-right: 4px;
+      }
+      #outcome .debrief li span {
+        display: block;
+        margin-top: 2px;
+        color: var(--muted);
+        font: 11px/1.5 var(--sans);
+      }
+      #outcome-score {
+        text-align: left;
+        font: 12px/1.7 var(--mono);
+        color: var(--muted);
+        margin: 0 0 14px;
+      }
+      #outcome-score .stars {
+        color: var(--accent);
+        letter-spacing: 0.2em;
+      }
+      #outcome-curve svg {
+        width: 100%;
+        height: auto;
+        display: block;
+        margin: 4px 0 10px;
+      }
+      #outcome-curve path {
+        fill: none;
+        stroke-width: 2;
+        vector-effect: non-scaling-stroke;
+      }
+      #outcome-curve path.smoke {
+        stroke: #9aa3ad;
+      }
+      #outcome-curve path.heat {
+        stroke: #e06a4a;
+      }
+      #outcome-curve path.fire {
+        stroke: #e5b567;
+      }
+      #outcome-curve path.ghost-smoke,
+      #outcome-curve path.ghost-heat {
+        stroke-width: 1.5;
+        stroke-dasharray: 4 3;
+        opacity: 0.7;
+      }
+      #outcome-curve path.ghost-smoke {
+        stroke: #9aa3ad;
+      }
+      #outcome-curve path.ghost-heat {
+        stroke: #e06a4a;
+      }
+      #outcome-curve .curve-legend {
+        color: var(--muted);
+        font: 11px/1.4 var(--mono);
+      }
+      #quiz {
+        position: fixed;
+        inset: 0;
+        z-index: 10;
+        display: none;
+        place-items: center;
+        background: rgba(5, 7, 9, 0.72);
+        backdrop-filter: blur(6px);
+      }
+      #quiz.show {
+        display: grid;
+      }
+      .quiz-card {
+        width: min(560px, 92vw);
+        max-height: 88vh;
+        overflow-y: auto;
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 16px;
+        padding: 22px 24px;
+        text-align: left;
+      }
+      .quiz-card h2 {
+        margin: 0 0 6px;
+        font-size: 20px;
+      }
+      .quiz-card h2:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 3px;
+      }
+      .quiz-card > p {
+        color: var(--muted);
+        font: 13px/1.6 var(--sans);
+        margin: 0 0 14px;
+      }
+      .quiz-q {
+        margin: 0 0 12px;
+        padding: 10px 12px;
+        border: 1px solid var(--line);
+        border-radius: 10px;
+      }
+      .quiz-q legend {
+        padding: 0 4px;
+        font: 13px/1.5 var(--sans);
+        color: var(--ink);
+      }
+      .quiz-option {
+        display: flex;
+        gap: 8px;
+        align-items: flex-start;
+        padding: 5px 0;
+        font: 12px/1.5 var(--sans);
+        color: var(--muted);
+        cursor: pointer;
+      }
+      .quiz-option input {
+        margin-top: 3px;
+        accent-color: var(--accent);
+      }
+      .quiz-actions {
+        display: flex;
+        gap: 10px;
+        flex-wrap: wrap;
+        margin: 14px 0 0;
+      }
+      .quiz-actions[hidden] {
+        display: none;
+      }
+      .quiz-actions button,
+      .quiz-result button {
+        border: 1px solid var(--accent);
+        background: rgba(229, 181, 103, 0.16);
+        color: var(--accent);
+        font: 13px/1 var(--sans);
+        padding: 11px 18px;
+        border-radius: 10px;
+        cursor: pointer;
+      }
+      .quiz-actions button:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+      }
+      .quiz-note {
+        margin: 12px 0 0 !important;
+        color: var(--muted);
+        font: 11px/1.5 var(--sans);
+      }
+      .quiz-score {
+        color: var(--accent) !important;
+        font: 14px/1.6 var(--mono) !important;
+        margin: 4px 0 12px !important;
+      }
+      .quiz-review,
+      .quiz-matrix {
+        list-style: none;
+        margin: 0 0 14px;
+        padding: 0;
+        font: 12px/1.55 var(--sans);
+      }
+      .quiz-review li,
+      .quiz-matrix li {
+        margin: 0 0 10px;
+        padding: 8px 10px;
+        border-left: 3px solid var(--line);
+        background: rgba(255, 255, 255, 0.02);
+      }
+      .quiz-review li.ok {
+        border-left-color: var(--ok);
+      }
+      .quiz-review li.bad {
+        border-left-color: var(--danger);
+      }
+      .quiz-review li b,
+      .quiz-matrix li b {
+        color: var(--ink);
+        margin-right: 4px;
+      }
+      .quiz-review li span,
+      .quiz-matrix li span {
+        display: block;
+        margin-top: 3px;
+        color: var(--muted);
+        font: 11px/1.5 var(--sans);
+      }
+      .quiz-review li span.quiz-topic {
+        color: var(--accent);
+        font-family: var(--mono);
+      }
+      .quiz-review li span.quiz-link {
+        color: var(--accent);
+        border-left: 2px solid var(--accent);
+        padding-left: 6px;
+      }
+      .quiz-links {
+        list-style: none;
+        margin: 0 0 14px;
+        padding: 0;
+        font: 12px/1.55 var(--sans);
+      }
+      .quiz-links li {
+        margin: 0 0 8px;
+        padding: 8px 10px;
+        border-left: 3px solid var(--danger);
+        background: rgba(224, 106, 74, 0.06);
+      }
+      .quiz-links li span {
+        display: block;
+        margin-top: 3px;
+        color: var(--muted);
+        font: 11px/1.5 var(--sans);
+      }
+      .quiz-review-state {
+        color: var(--muted);
+        font: 11px/1.5 var(--mono);
+      }
+      .quiz-card h3 {
+        margin: 16px 0 8px;
+        font-size: 14px;
+        color: var(--ink);
+      }
+      #outcome-quiz .quiz-card {
+        width: 100%;
+        max-height: none;
+        overflow: visible;
+        background: none;
+        border: 0;
+        border-radius: 0;
+        padding: 0;
+      }
+      #outcome-quiz .quiz-card h2 {
+        font-size: 15px;
+      }
+      @media (pointer: coarse) {
+        .panel button,
+        #routes button,
+        #residents button,
+        #tools button,
+        .quiz-actions button,
+        .quiz-result button,
+        #outcome button {
+          min-height: 44px;
+        }
+        /* 触屏设备在入口先隐藏方向键，进入目标房间后再出现。 */
+        #move-pad {
+          display: none;
+        }
+        body.can-move #move-pad {
+          display: grid;
+        }
+        #move-pad {
+          grid-template-columns: repeat(3, 48px);
+          grid-template-rows: repeat(2, 48px);
+          gap: 8px;
+        }
+        #move-pad button {
+          width: 48px;
+          height: 48px;
+          font-size: 18px;
+        }
+      }
+      @media (max-width: 900px) {
+        #log,
+        #hint {
+          display: none;
+        }
+        #routes-panel {
+          width: 210px;
+        }
+      }
+      /* 窄屏把仪表与路线上下堆叠，避免两块浮层互相遮挡。 */
+      @media (max-width: 640px) {
+        /* 把画布缩到底部面板上方，入口房间与“你”不会被面板盖住。 */
+        #building-canvas {
+          bottom: auto;
+          height: 58vh;
+        }
+        #meters {
+          top: 8px;
+          left: 8px;
+          width: calc(100vw - 16px);
+          max-height: none;
+          overflow: visible;
+          padding: 8px 10px;
+        }
+        #meters h1 {
+          margin-bottom: 4px;
+          font-size: 12px;
+        }
+        #meters .row {
+          font-size: 12px;
+          padding: 1px 0;
+        }
+        /* 手机首屏只保留任务、所在、目标、阶段、压力、居民。 */
+        #meters .row.secondary,
+        #meters .threat-line,
+        #meters .scene-link {
+          display: none;
+        }
+        #routes-panel {
+          top: auto;
+          left: 0;
+          right: 0;
+          bottom: 0;
+          width: 100%;
+          max-height: 42vh;
+          border-radius: 16px 16px 0 0;
+          padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
+        }
+        /* 未进入目标房间前不显示方向键，避免按了没反应。 */
+        #move-pad {
+          left: auto;
+          right: 14px;
+          transform: none;
+          bottom: calc(42vh + 12px);
+          display: none;
+        }
+        body.can-move #move-pad {
+          display: grid;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        *,
+        *::before,
+        *::after {
+          transition-duration: 0.01ms !important;
+          animation-duration: 0.01ms !important;
+          animation-iteration-count: 1 !important;
+          scroll-behavior: auto !important;
+        }
+      }
+      /* ===== UI v2：顶部状态条 + 右侧分页面板 ===== */
+      :root {
+        --radius: 14px;
+        --panel-bg: rgba(13, 17, 22, 0.9);
+        --panel-border: rgba(255, 255, 255, 0.09);
+      }
+      .sr-only {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        padding: 0;
+        margin: -1px;
+        overflow: hidden;
+        clip: rect(0, 0, 0, 0);
+        white-space: nowrap;
+        border: 0;
+      }
+      .panel {
+        background: var(--panel-bg);
+        border: 1px solid var(--panel-border);
+        border-radius: var(--radius);
+        box-shadow: 0 20px 50px rgba(0, 0, 0, 0.5);
+      }
+      /* 地图卡片：桌面留出顶部条与右侧面板 */
+      #building-canvas {
+        top: 84px;
+        left: 12px;
+        width: calc(100vw - 344px);
+        height: calc(100vh - 96px);
+        border: 1px solid var(--panel-border);
+        border-radius: var(--radius);
+        background: #0a0c0f;
+      }
+      /* 顶部状态条 */
+      #meters {
+        top: 12px;
+        left: 12px;
+        right: 12px;
+        width: auto;
+        display: flex;
+        align-items: center;
+        gap: 18px;
+        padding: 10px 16px;
+        z-index: 6;
+      }
+      #meters .hud-brand {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        min-width: 96px;
+      }
+      #meters .hud-brand h1 {
+        margin: 0;
+        font-size: 15px;
+        letter-spacing: 0.08em;
+        font-weight: 600;
+      }
+      #meters .hud-brand span {
+        color: var(--muted);
+        font: 9px/1 var(--mono);
+        letter-spacing: 0.2em;
+      }
+      .hud-controls {
+        display: flex;
+        gap: 10px;
+      }
+      .hud-field {
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+      }
+      .hud-field span {
+        color: var(--muted);
+        font: 10px/1 var(--sans);
+      }
+      .hud-field select {
+        min-width: 132px;
+        padding: 6px 8px;
+        border-radius: 8px;
+        border: 1px solid var(--panel-border);
+        background: rgba(255, 255, 255, 0.04);
+        color: var(--ink);
+        font: 12px/1 var(--sans);
+      }
+      .hud-btn {
+        align-self: end;
+        padding: 7px 10px;
+        border-radius: 8px;
+        border: 1px solid var(--panel-border);
+        background: rgba(229, 181, 103, 0.1);
+        color: var(--accent);
+        font: 600 12px/1 var(--sans);
+        white-space: nowrap;
+        cursor: pointer;
+      }
+      .hud-btn:active {
+        transform: translateY(1px);
+      }
+      .hud-btn[aria-pressed="false"] {
+        color: var(--muted);
+        background: rgba(255, 255, 255, 0.03);
+      }
+      .hud-stats {
+        display: flex;
+        gap: 16px;
+        margin-left: auto;
+      }
+      .hud-stat {
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+        min-width: 56px;
+      }
+      .hud-stat span {
+        color: var(--muted);
+        font: 10px/1 var(--sans);
+      }
+      .hud-stat b {
+        font: 13px/1.2 var(--mono);
+        color: var(--ink);
+      }
+      .hud-stat b.accent {
+        color: var(--accent);
+      }
+      /* 右侧任务面板 */
+      #routes-panel {
+        top: 84px;
+        right: 12px;
+        bottom: 12px;
+        width: 320px;
+        max-height: none;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        padding: 12px;
+        overflow: hidden;
+      }
+      .mission-summary {
+        display: grid;
+        gap: 4px;
+      }
+      .mission-summary > b {
+        font: 13px/1.3 var(--sans);
+        color: var(--ink);
+      }
+      .mission-brief {
+        margin: 0;
+        color: var(--muted);
+        font: 11px/1.5 var(--sans);
+      }
+      .telemetry {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 6px 8px;
+        padding: 8px;
+        border: 1px solid var(--panel-border);
+        border-radius: 10px;
+        background: rgba(255, 255, 255, 0.02);
+      }
+      .telemetry div {
+        display: grid;
+        gap: 2px;
+        min-width: 0;
+      }
+      .telemetry span {
+        color: var(--muted);
+        font: 9px/1 var(--sans);
+      }
+      .telemetry b {
+        color: var(--ink);
+        font: 11px/1.2 var(--mono);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .threat-line {
+        margin: 0;
+        padding: 6px 8px;
+        border-left: 2px solid var(--danger);
+        background: rgba(224, 106, 74, 0.08);
+        color: var(--muted);
+        font: 11px/1.45 var(--sans);
+      }
+      .panel-tabs {
+        display: grid;
+        grid-template-columns: repeat(4, 1fr);
+        gap: 3px;
+        padding: 3px;
+        background: rgba(255, 255, 255, 0.04);
+        border: 1px solid var(--panel-border);
+        border-radius: 10px;
+      }
+      .panel-tabs button {
+        padding: 7px 4px;
+        border: 0;
+        border-radius: 7px;
+        background: transparent;
+        color: var(--muted);
+        font: 12px/1 var(--sans);
+        cursor: pointer;
+      }
+      .panel-tabs button[aria-pressed="true"] {
+        background: rgba(229, 181, 103, 0.16);
+        color: var(--accent);
+      }
+      .tab-panel {
+        flex: 1;
+        min-height: 0;
+        overflow-y: auto;
+        padding-right: 2px;
+      }
+      #routes-panel .tab-panel h2 {
+        margin: 0 0 8px;
+        color: var(--muted);
+        font: 10px/1 var(--mono);
+        letter-spacing: 0.12em;
+      }
+      /* 路线卡片 */
+      #routes button {
+        display: grid;
+        grid-template-columns: 26px 1fr;
+        grid-template-rows: auto auto;
+        gap: 2px 8px;
+        width: 100%;
+        margin: 0 0 8px;
+        padding: 9px 10px;
+        text-align: left;
+        border: 1px solid var(--panel-border);
+        border-radius: 10px;
+        background: rgba(255, 255, 255, 0.03);
+        color: var(--ink);
+      }
+      #routes button:hover,
+      #routes button:focus-visible {
+        border-color: rgba(229, 181, 103, 0.55);
+        background: rgba(229, 181, 103, 0.09);
+      }
+      #routes button .route-index {
+        grid-row: 1 / span 2;
+        align-self: center;
+        display: grid;
+        place-items: center;
+        width: 24px;
+        height: 24px;
+        border-radius: 7px;
+        background: rgba(229, 181, 103, 0.16);
+        color: var(--accent);
+        font: 12px/1 var(--mono);
+      }
+      #routes button b {
+        grid-column: 2;
+        min-width: 0;
+        font: 13px/1.35 var(--sans);
+        font-weight: 600;
+        white-space: normal;
+        overflow-wrap: anywhere;
+      }
+      #routes button small {
+        grid-column: 2;
+        min-width: 0;
+        color: var(--muted);
+        font: 11px/1.4 var(--mono);
+        white-space: normal;
+      }
+      #routes button[data-access-link] {
+        grid-template-columns: 26px minmax(0, 1fr);
+      }
+      #routes button[data-access-link]::before {
+        grid-row: 1 / span 2;
+        align-self: center;
+        content: '↗';
+        display: grid;
+        place-items: center;
+        width: 24px;
+        height: 24px;
+        border-radius: 7px;
+        background: rgba(229, 181, 103, 0.16);
+        color: var(--accent);
+        font: 12px/1 var(--mono);
+      }
+      .flow-help {
+        margin: 8px 0 0;
+        padding: 8px 10px;
+        border: 1px dashed rgba(255, 255, 255, 0.1);
+        border-radius: 9px;
+        color: var(--muted);
+        font: 10px/1.5 var(--sans);
+      }
+      /* 目标、居民、工具统一卡片 */
+      #objectives,
+      #residents,
+      #tools {
+        display: grid;
+        gap: 8px;
+      }
+      #tools {
+        grid-template-columns: 1fr 1fr;
+      }
+      #tools button {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        width: auto;
+        margin: 0;
+        padding: 10px;
+        text-align: left;
+        border: 1px solid var(--panel-border);
+        border-radius: 10px;
+        background: rgba(255, 255, 255, 0.03);
+        color: var(--ink);
+        font: 12px/1.3 var(--sans);
+      }
+      #tools button small {
+        margin: 0;
+        color: var(--accent);
+        font: 11px/1 var(--mono);
+      }
+      #residents .resident-row,
+      #residents p.hint {
+        border: 1px solid var(--panel-border);
+        border-radius: 10px;
+        background: rgba(255, 255, 255, 0.03);
+        padding: 8px 10px;
+      }
+      /* 底部动作与链接 */
+      #routes-panel .actions {
+        display: flex;
+        gap: 8px;
+        margin-top: auto;
+      }
+      #routes-panel .actions button {
+        flex: 1;
+        padding: 8px 6px;
+        border: 1px solid var(--panel-border);
+        border-radius: 9px;
+        background: rgba(255, 255, 255, 0.04);
+        color: var(--ink);
+        font: 12px/1 var(--sans);
+      }
+      #routes-panel .actions button:hover {
+        border-color: rgba(229, 181, 103, 0.55);
+        color: var(--accent);
+      }
+      #routes-panel .scene-link {
+        margin: 0;
+        color: var(--muted);
+        font: 10px/1.6 var(--sans);
+      }
+      #routes-panel .scene-link a {
+        color: var(--muted);
+      }
+      /* 日志：底部左侧半透明，不拦截地图点击 */
+      #log {
+        left: 12px;
+        bottom: 12px;
+        width: 300px;
+        max-height: 88px;
+        padding: 8px 10px;
+        overflow: hidden;
+        pointer-events: none;
+        background: linear-gradient(180deg, rgba(10, 12, 15, 0.1), rgba(10, 12, 15, 0.82));
+        border-color: rgba(255, 255, 255, 0.06);
+        font: 11px/1.5 var(--sans);
+      }
+      #log p {
+        margin: 0;
+        color: var(--muted);
+      }
+      #log p.ok {
+        color: var(--ok);
+      }
+      #log p.danger {
+        color: var(--danger);
+      }
+      #perf {
+        right: 344px;
+        bottom: 12px;
+        color: var(--muted);
+        font: 10px/1.4 var(--mono);
+        pointer-events: none;
+      }
+      /* 桌面默认隐藏方向键；触屏进入目标房间后才显示 */
+      #move-pad {
+        display: none;
+        left: auto;
+        right: 344px;
+        bottom: 56px;
+        transform: none;
+        grid-template-columns: repeat(3, 42px);
+        grid-template-rows: repeat(2, 42px);
+        gap: 6px;
+        padding: 8px;
+      }
+      @media (pointer: coarse) {
+        body.can-move #move-pad {
+          display: grid;
+        }
+        #move-pad {
+          grid-template-columns: repeat(3, 48px);
+          grid-template-rows: repeat(2, 48px);
+          gap: 8px;
+        }
+        #move-pad button {
+          width: 48px;
+          height: 48px;
+          min-height: 44px;
+          font-size: 18px;
+        }
+      }
+      #hint {
+        display: none;
+      }
+      /* 平板/窄桌面：收窄侧栏与地图 */
+      @media (max-width: 900px) {
+        #building-canvas {
+          top: 120px;
+          width: calc(100vw - 304px);
+          height: calc(100vh - 132px);
+        }
+        #meters {
+          flex-wrap: wrap;
+          gap: 8px 14px;
+        }
+        .hud-stats {
+          margin-left: 0;
+        }
+        #routes-panel {
+          top: 120px;
+          width: 280px;
+        }
+        #log,
+        #hint {
+          display: none;
+        }
+        #perf {
+          right: 304px;
+        }
+      }
+      /* 手机：顶部条 + 地图条 + 底部面板 */
+      @media (max-width: 640px) {
+        #building-canvas {
+          top: 176px;
+          left: 0;
+          width: 100vw;
+          height: calc(58vh - 176px);
+          border-radius: 0;
+          border-left: 0;
+          border-right: 0;
+        }
+        #meters {
+          top: 8px;
+          left: 8px;
+          right: 8px;
+          padding: 8px 10px;
+          gap: 6px 10px;
+        }
+        #meters .hud-brand {
+          flex-direction: row;
+          align-items: baseline;
+          gap: 8px;
+        }
+        #meters .hud-brand h1 {
+          font-size: 13px;
+        }
+        #meters .hud-brand span {
+          font-size: 9px;
+        }
+        .hud-controls {
+          gap: 8px;
+          flex-wrap: wrap;
+        }
+        .hud-field {
+          flex: 1;
+        }
+        .hud-field select {
+          width: 100%;
+          min-width: 0;
+        }
+        .hud-btn {
+          flex: 0 0 auto;
+          min-height: 36px;
+        }
+        .hud-stats {
+          width: 100%;
+          display: grid;
+          grid-template-columns: repeat(3, minmax(0, 1fr));
+          gap: 6px 8px;
+        }
+        .hud-stat {
+          min-width: 0;
+        }
+        .hud-stat b {
+          font-size: 12px;
+          white-space: nowrap;
+          overflow: hidden;
+          text-overflow: ellipsis;
+        }
+        #routes-panel {
+          top: auto;
+          left: 0;
+          right: 0;
+          bottom: 0;
+          width: 100%;
+          max-height: 42vh;
+          border-radius: 16px 16px 0 0;
+          padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
+        }
+        .tab-panel {
+          min-height: 96px;
+        }
+        #routes-panel .scene-link {
+          display: none;
+        }
+        .telemetry {
+          display: none;
+        }
+        .mission-brief {
+          display: none;
+        }
+        #zones {
+          flex-wrap: nowrap;
+          overflow-x: auto;
+          padding-bottom: 2px;
+        }
+        #zones .zone-chip {
+          flex: 0 0 auto;
+        }
+        #move-pad {
+          right: 14px;
+          bottom: calc(42vh + 12px);
+        }
+        #log,
+        #perf {
+          display: none;
+        }
+      }
+      /* 3D 第三人称：电影画幅、暗角、片名与字幕由 DOM 覆盖层承担。 */
+      #cinema {
+        display: none;
+      }
+      body.stage-3d #cinema {
+        display: block;
+        position: fixed;
+        inset: 0;
+        z-index: 3;
+        pointer-events: none;
+      }
+      #cinema .cinema-bar {
+        position: absolute;
+        left: 0;
+        right: 0;
+        height: max(14px, 5.5vh);
+        background: #05070a;
+      }
+      #cinema .cinema-bar.top {
+        top: 0;
+        border-bottom: 1px solid rgba(229, 181, 103, 0.35);
+      }
+      #cinema .cinema-bar.bottom {
+        bottom: 0;
+        border-top: 1px solid rgba(229, 181, 103, 0.35);
+      }
+      #cinema .cinema-vignette {
+        position: absolute;
+        inset: 0;
+        background: radial-gradient(ellipse at center, transparent 42%, rgba(0, 0, 0, 0.52) 100%);
+      }
+      #cinema-caption {
+        position: absolute;
+        left: 50%;
+        bottom: calc(max(14px, 5.5vh) + 14px);
+        transform: translate(-50%, 6px);
+        max-width: 86vw;
+        padding: 8px 16px;
+        border-radius: 8px;
+        background: rgba(5, 7, 10, 0.78);
+        color: var(--accent);
+        font: 600 13px/1.5 var(--sans);
+        text-align: center;
+        opacity: 0;
+        transition: opacity 0.25s ease, transform 0.25s ease;
+      }
+      #cinema-caption.show {
+        opacity: 1;
+        transform: translate(-50%, 0);
+      }
+      #cinema-intro {
+        position: absolute;
+        inset: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 10px;
+        background: rgba(5, 7, 10, 0.6);
+        opacity: 0;
+        transition: opacity 0.6s ease;
+      }
+      #cinema-intro.show {
+        opacity: 1;
+      }
+      #cinema-intro b {
+        color: var(--accent);
+        font: 700 clamp(22px, 4vw, 32px) / 1.2 var(--sans);
+        letter-spacing: 0.08em;
+      }
+      #cinema-intro span {
+        color: var(--ink);
+        font: 600 clamp(11px, 1.6vw, 14px) / 1.4 var(--sans);
+        letter-spacing: 0.12em;
+      }
+      @media (max-width: 640px) {
+        #cinema-caption {
+          bottom: calc(42vh + 16px);
+          font-size: 12px;
+        }
+        #cinema .cinema-bar {
+          display: none;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        #cinema-caption,
+        #cinema-intro {
+          transition: none;
+        }
+      }
+      /* 世界内交互提示与房间转场黑场 */
+      #interact {
+        position: fixed;
+        left: 50%;
+        bottom: 96px;
+        transform: translateX(-50%);
+        z-index: 7;
+        display: none;
+        align-items: center;
+        gap: 8px;
+        padding: 8px 14px;
+        border: 1px solid rgba(229, 181, 103, 0.55);
+        border-radius: 999px;
+        background: rgba(13, 17, 22, 0.94);
+        color: var(--accent);
+        font: 600 13px/1 var(--sans);
+        cursor: pointer;
+        box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+      }
+      #interact.show {
+        display: inline-flex;
+      }
+      #interact kbd {
+        padding: 2px 6px;
+        border: 1px solid rgba(255, 255, 255, 0.18);
+        border-radius: 5px;
+        background: rgba(255, 255, 255, 0.06);
+        color: var(--ink);
+        font: 600 11px/1 var(--mono);
+      }
+      #scene-rescue {
+        position: fixed; left: 50%; bottom: 96px; transform: translateX(-50%);
+        z-index: 7; display: none; align-items: center; gap: 8px; min-height: 42px;
+        padding: 8px 16px; border: 1px solid rgba(229,181,103,.65); border-radius: 999px;
+        background: rgba(13,17,22,.95); color: var(--accent); font: 600 13px/1.2 var(--sans);
+        cursor: pointer; touch-action: none; user-select: none;
+      }
+      #scene-rescue.show { display: inline-flex; }
+      #scene-rescue progress { width: 84px; height: 6px; accent-color: var(--accent); }
+      #scene-spray {
+        position: fixed; right: 24px; bottom: 28px; z-index: 7; display: none;
+        width: 76px; height: 76px; border: 1px solid rgba(143,182,204,.7);
+        border-radius: 50%; background: rgba(20,32,42,.9); color: #cfe6f5;
+        font: 700 13px/1.2 var(--sans); cursor: pointer; touch-action: none; user-select: none;
+      }
+      #scene-spray.show { display: block; }
+      #scene-spray.active { background: rgba(52,102,138,.95); transform: scale(.96); }
+      #scene-tool {
+        position: fixed; right: 30px; bottom: 112px; z-index: 7; display: none;
+        padding: 5px 10px; border-radius: 8px; background: rgba(13,17,22,.86);
+        color: var(--muted); font: 600 11px/1.3 var(--sans);
+      }
+      #scene-tool.show { display: block; }
+      #scene-reticle {
+        position: fixed; z-index: 7; display: none; width: 30px; height: 30px;
+        margin: -15px 0 0 -15px; border: 1px solid rgba(190,225,245,.8);
+        border-radius: 50%; pointer-events: none; box-shadow: 0 0 0 1px rgba(0,0,0,.35);
+      }
+      #scene-reticle::before, #scene-reticle::after {
+        content: ""; position: absolute; background: rgba(220,240,250,.9);
+      }
+      #scene-reticle::before { left: 50%; top: -5px; width: 1px; height: 7px; }
+      #scene-reticle::after { top: 50%; left: -5px; height: 1px; width: 7px; }
+      #scene-reticle.hit { border-color: #fff; transform: scale(1.18); }
+      #scene-reticle.no-target { border-color: rgba(229,181,103,.55); }
+      @media (pointer: coarse) {
+        body.can-move #scene-spray.show { display: block; }
+        #scene-spray { width: 68px; height: 68px; right: 18px; bottom: 104px; }
+        #scene-tool { right: 20px; bottom: 180px; }
+      }
+      @media (max-width: 640px) {
+        #scene-rescue { bottom: calc(42vh + 12px); }
+        #scene-spray { bottom: calc(42vh + 18px); right: 14px; }
+        #scene-tool { bottom: calc(42vh + 94px); right: 18px; }
+      }
+      #scene-fade {
+        position: fixed;
+        inset: 0;
+        z-index: 8;
+        background: #05070a;
+        opacity: 0;
+        pointer-events: none;
+        transition: opacity 0.18s ease;
+      }
+      #scene-fade.show {
+        opacity: 1;
+        pointer-events: auto;
+      }
+      @media (max-width: 640px) {
+        #interact {
+          left: 12px;
+          transform: none;
+          bottom: calc(42vh + 16px);
+          font-size: 12px;
+        }
+      }
+
+      /* 双身份教学：能力清单、分步动作、报告与现场决策弹窗。 */
+      .lesson-competencies { display: grid; gap: 5px; margin: 8px 0; }
+      .lesson-comp {
+        display: flex; justify-content: space-between; gap: 8px;
+        padding: 5px 8px; border: 1px solid var(--line); border-radius: 7px;
+        color: var(--muted); font: 11px/1.4 var(--sans);
+      }
+      .lesson-comp b { white-space: nowrap; font-weight: 600; }
+      .lesson-comp.mastered { border-color: rgba(111,191,154,.45); color: var(--ok); }
+      .lesson-comp.risky { border-color: rgba(224,106,74,.55); color: #f0a08c; }
+      .lesson-comp.not-applicable { opacity: .58; }
+      .lesson-actions {
+        display: grid; gap: 8px; margin: 0 0 12px; padding: 10px;
+        border: 1px solid rgba(229,181,103,.35); border-radius: 10px;
+        background: rgba(229,181,103,.06);
+      }
+      .lesson-actions[hidden], .lesson-competencies[hidden], #lesson-outcome:empty { display: none; }
+      .lesson-guide { margin: 0; color: var(--accent); font: 12px/1.6 var(--sans); }
+      .lesson-action-buttons { display: grid; gap: 6px; }
+      .lesson-actions button {
+        display: grid; gap: 2px; width: 100%; text-align: left;
+        padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px;
+        background: rgba(255,255,255,.05); color: var(--ink); cursor: pointer;
+        font: 12px/1.4 var(--sans);
+      }
+      .lesson-actions button:hover { border-color: var(--accent); background: rgba(229,181,103,.13); }
+      .lesson-actions button small { color: var(--muted); font-size: 11px; }
+      .lesson-actions button.primary { border-color: rgba(229,181,103,.6); }
+      body.lesson-mode #zones, body.lesson-mode #mission-select,
+      body.lesson-mode #layout-select, body.lesson-mode .flow-help,
+      body.lesson-mode #save-btn, body.lesson-mode #continue-btn,
+      body.lesson-mode #daily-link, body.lesson-mode #single-link { display: none !important; }
+      body.lesson-mode .scene-link a[href="./"] { color: var(--accent); }
+
+      #lesson-dialog-root[hidden] { display: none; }
+      .lesson-dialog-backdrop {
+        position: fixed; inset: 0; z-index: 60; display: grid; place-items: center;
+        padding: 20px; background: rgba(3,5,8,.76); backdrop-filter: blur(7px);
+      }
+      .lesson-dialog {
+        width: min(620px, 100%); max-height: min(86vh, 760px); overflow-y: auto;
+        padding: clamp(20px, 4vw, 32px); border: 1px solid rgba(229,181,103,.4);
+        border-radius: 16px; background: #11161d; color: var(--ink);
+        box-shadow: 0 30px 90px rgba(0,0,0,.65); outline: none;
+      }
+      .lesson-kicker {
+        margin: 0 0 8px; color: var(--accent);
+        font: 600 11px/1.4 var(--mono); letter-spacing: .16em;
+      }
+      .lesson-dialog-title { margin: 0 0 12px; font-size: clamp(21px, 3vw, 28px); line-height: 1.35; }
+      .lesson-dialog-body { margin: 0 0 20px; color: #c6c0b6; font: 14px/1.85 var(--sans); }
+      .lesson-choice-list { display: grid; gap: 10px; }
+      .lesson-choice {
+        display: grid; gap: 5px; text-align: left; width: 100%;
+        padding: 13px 15px; border: 1px solid var(--line); border-radius: 10px;
+        background: rgba(255,255,255,.045); color: var(--ink); cursor: pointer;
+        font: 14px/1.5 var(--sans);
+      }
+      .lesson-choice:hover, .lesson-choice:focus-visible { border-color: var(--accent); background: rgba(229,181,103,.12); }
+      .lesson-choice small { color: var(--muted); font-size: 12px; line-height: 1.6; }
+      .lesson-choice-risk { border-color: rgba(224,106,74,.35); }
+      .lesson-check-list { display: grid; gap: 9px; margin: 0 0 14px; padding: 0; border: 0; }
+      .lesson-check {
+        display: flex; gap: 12px; align-items: flex-start; padding: 11px 13px;
+        border: 1px solid var(--line); border-radius: 10px; cursor: pointer;
+      }
+      .lesson-check:has(input:checked) { border-color: var(--accent); background: rgba(229,181,103,.08); }
+      .lesson-check input { width: 18px; height: 18px; margin-top: 2px; accent-color: var(--accent); }
+      .lesson-check span { display: grid; gap: 3px; }
+      .lesson-check b { font-size: 14px; }
+      .lesson-check small { color: var(--muted); font-size: 12px; line-height: 1.5; }
+      .lesson-form-error { color: #f0a08c; font-size: 12px; }
+      .lesson-dialog-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 18px; }
+      .lesson-dialog-actions button {
+        min-height: 42px; padding: 9px 16px; border-radius: 8px; cursor: pointer;
+        border: 1px solid var(--line); background: rgba(255,255,255,.06); color: var(--ink);
+      }
+      .lesson-dialog-actions button.primary { background: var(--accent); color: #17120a; border-color: transparent; font-weight: 700; }
+      #lesson-outcome { margin-top: 20px; text-align: left; }
+      .lesson-report h2 { margin: 4px 0 8px; font-size: 22px; }
+      .lesson-task-result { color: var(--accent); line-height: 1.7; }
+      .lesson-report-grid { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 10px; margin: 16px 0; }
+      .lesson-report-item { padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: rgba(255,255,255,.035); }
+      .lesson-report-item > div { display: flex; justify-content: space-between; gap: 8px; }
+      .lesson-report-item p { color: var(--muted); font-size: 12px; line-height: 1.7; }
+      .lesson-status { color: var(--muted); font-size: 11px; white-space: nowrap; }
+      .lesson-report-item[data-status="mastered"] { border-color: rgba(111,191,154,.45); }
+      .lesson-report-item[data-status="mastered"] .lesson-status { color: var(--ok); }
+      .lesson-report-item[data-status="risky"] { border-color: rgba(224,106,74,.5); }
+      .lesson-report-item[data-status="risky"] .lesson-status, .lesson-hazards h3 { color: #f0a08c; }
+      .lesson-report-item details summary { cursor: pointer; color: var(--accent); font-size: 12px; }
+      .lesson-hazards { padding: 12px; border: 1px solid rgba(224,106,74,.4); border-radius: 10px; }
+      .lesson-hazards ul { margin: 6px 0 0; padding-left: 20px; color: #f0c0b2; font-size: 12px; }
+      .lesson-no-hazard { color: var(--ok); font-size: 12px; }
+      .lesson-report-note { color: var(--muted); font-size: 12px; line-height: 1.7; }
+      @media (max-width: 720px) {
+        .lesson-report-grid { grid-template-columns: 1fr; }
+        .lesson-dialog-backdrop { padding: 10px; }
+        .lesson-dialog { max-height: 92vh; padding: 18px; }
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="building-canvas"></canvas>
+    <p id="sr-caption" class="sr-only" aria-live="polite"></p>
+
+    <div id="cinema" aria-hidden="true">
+      <div class="cinema-bar top"></div>
+      <div class="cinema-bar bottom"></div>
+      <div class="cinema-vignette"></div>
+      <div id="cinema-intro"><b>黄金时刻</b><span>火场救援 · 每一次选择都有代价</span></div>
+      <div id="cinema-caption"></div>
+    </div>
+
+    <header class="panel" id="meters" aria-label="任务状态">
+      <div class="hud-brand">
+        <h1>黄金时刻</h1>
+        <span>火场救援</span>
+      </div>
+      <div class="hud-controls">
+        <label class="hud-field"><span>任务</span><select id="mission-select" aria-label="选择任务"></select></label>
+        <label class="hud-field"><span>户型</span><select id="layout-select" aria-label="选择户型"></select></label>
+        <button id="stance-toggle" class="hud-btn" type="button" aria-keyshortcuts="c">姿态 · 站姿</button>
+        <button id="sound-toggle" class="hud-btn" type="button" aria-keyshortcuts="m" aria-pressed="true">声音 开</button>
+      </div>
+      <div class="hud-stats">
+        <div class="hud-stat"><span>所在</span><b id="hud-room" class="accent">--</b></div>
+        <div class="hud-stat"><span>目标</span><b id="hud-target">--</b></div>
+        <div class="hud-stat"><span>阶段</span><b id="hud-phase">--</b></div>
+        <div class="hud-stat"><span>压力</span><b id="hud-pressure">--</b></div>
+        <div class="hud-stat"><span>居民</span><b id="hud-resident">--</b></div>
+      </div>
+    </header>
+
+    <aside class="panel" id="routes-panel" aria-label="任务面板">
+      <div class="mission-summary">
+        <b id="hud-mission">--</b>
+        <p id="mission-brief" class="mission-brief">--</p>
+        <div id="lesson-competencies" class="lesson-competencies" hidden aria-label="动作掌握清单"></div>
+        <p id="threat-line" class="threat-line">风向会改变烟路。</p>
+      </div>
+      <div class="telemetry" aria-label="现场读数">
+        <div><span>体力</span><b id="hud-stamina">--</b></div>
+        <div><span>烟气</span><b id="hud-exposure">--</b></div>
+        <div><span>空呼</span><b id="hud-air">--</b></div>
+        <div><span>风</span><b id="hud-wind">--</b></div>
+        <div><span>用时</span><b id="hud-time">--</b></div>
+        <div><span>种子</span><b id="hud-seed">--</b></div>
+      </div>
+      <div id="zones" aria-label="救援区域" hidden></div>
+      <div class="panel-tabs" role="group" aria-label="切换任务面板">
+        <button type="button" data-panel-tab="routes" aria-pressed="true">路线</button>
+        <button type="button" data-panel-tab="objectives" aria-pressed="false">目标</button>
+        <button type="button" data-panel-tab="residents" aria-pressed="false">居民</button>
+        <button type="button" data-panel-tab="tools" aria-pressed="false">工具</button>
+      </div>
+      <section class="tab-panel" data-panel="routes">
+        <h2>可选路线</h2>
+        <div id="lesson-actions" class="lesson-actions" hidden></div>
+        <div id="routes"></div>
+        <p class="flow-help">行动顺序：点到门口自动开门 → 进楼梯间沿梯段走上/走下 → 进入房间 → 牵/背 → 门口确认；浓烟里按 C 降低姿态</p>
+      </section>
+      <section class="tab-panel" data-panel="objectives" hidden>
+        <h2>任务目标</h2>
+        <div id="objectives" aria-label="任务目标"></div>
+      </section>
+      <section class="tab-panel" data-panel="residents" hidden>
+        <h2>居民</h2>
+        <div id="residents"></div>
+      </section>
+      <section class="tab-panel" data-panel="tools" hidden>
+        <h2>工具</h2>
+        <div id="tools"></div>
+      </section>
+      <div class="actions">
+        <button id="save-btn">保存</button>
+        <button id="continue-btn" hidden>继续上一局</button>
+        <button id="reset-btn">重开</button>
+      </div>
+      <div class="scene-link"><a href="./">教学关</a> · <a href="./room.html">单房间原型</a> · <a href="./drills.html">演练</a> · <a id="daily-link" href="?daily=1">每日挑战</a> · <a id="single-link" href="?zones=single">单区域模式</a></div>
+    </aside>
+
+    <section class="panel" id="log" aria-live="polite"></section>
+
+    <section class="panel" id="perf" hidden aria-label="性能指标"></section>
+
+    <section class="panel" id="move-pad" aria-label="移动方向键">
+      <button data-move="up" aria-label="向上移动">▲</button>
+      <button data-move="left" aria-label="向左移动">◀</button>
+      <button data-move="down" aria-label="向下移动">▼</button>
+      <button data-move="right" aria-label="向右移动">▶</button>
+    </section>
+
+    <button id="interact" type="button" aria-label="交互">
+      <kbd>E</kbd><span id="interact-label">开门</span>
+    </button>
+    <button id="scene-rescue" type="button" aria-label="救援居民">
+      <kbd>E</kbd><span id="scene-rescue-label">引导居民</span><progress id="scene-rescue-progress" max="1" value="0" hidden></progress>
+    </button>
+    <button id="scene-spray" type="button" aria-label="按住喷射灭火剂">按住喷射</button>
+    <div id="scene-tool">干粉灭火器 · 1</div>
+    <div id="scene-reticle" aria-hidden="true"></div>
+    <div id="scene-fade" aria-hidden="true"></div>
+
+    <section class="panel" id="hint" hidden>
+      <div><kbd>1</kbd> 灭火器 <kbd>2</kbd> 水枪 · 按住 <kbd>F</kbd> 或左键喷射 · 靠近居民按住 <kbd>E</kbd> 救援</div>
+      <div>多区域：带离后走到门口，按“确认送达”。</div>
+      <div>触屏轻触地面移动 · 鼠标右键拖动环视/滚轮缩放 · <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> · <kbd>C</kbd> 姿态 · <kbd>M</kbd> 静音</div>
+      <div>风向会改变烟路。</div>
+    </section>
+
+    <section id="quiz" role="dialog" aria-modal="true" aria-label="消防知识课前测"></section>
+    <div id="lesson-dialog-root" hidden></div>
+
+    <section id="outcome" role="dialog" aria-modal="true" aria-labelledby="outcome-title">
+      <div class="card">
+        <h2 id="outcome-title"></h2>
+        <p id="outcome-body"></p>
+        <div id="outcome-score"></div>
+        <div id="outcome-curve"></div>
+        <ul id="outcome-debrief" class="debrief"></ul>
+        <div id="outcome-quiz"></div>
+        <div id="lesson-outcome"></div>
+        <button id="outcome-reset">再来一次</button>
+      </div>
+    </section>
+
+    <script type="module" src="/src/buildingMain.ts"></script>
+  </body>
+</html>
