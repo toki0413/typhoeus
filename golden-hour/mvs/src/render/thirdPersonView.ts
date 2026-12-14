@@ -79,6 +79,10 @@ export interface ThirdPersonSyncInput {
   rooms?: Record<string, RoomState>;
   /** 场景内直接动作：喷射、救援进度与居民跟随/背负。 */
   sceneAction?: ThirdPersonSceneAction;
+  /** 教学关居民外观：去掉头盔、空呼、反光条与消防服配色。 */
+  role?: 'resident' | 'firefighter';
+  /** 教学关：更积极地淡出让门外镜头看不到室内的墙段。 */
+  lesson?: boolean;
 }
 
 /** 点击拾取结果：地面点、所在房间，或点中的门。 */
@@ -239,16 +243,18 @@ export function createThirdPersonStage(
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.18;
   canvas.style.touchAction = 'none';
 
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x06080b);
-  scene.fog = new THREE.Fog(0x06080b, 10, 24);
+  scene.fog = new THREE.Fog(0x0b0f14, 13, 30);
 
   const camera = new THREE.PerspectiveCamera(62, 1, 0.05, 60);
 
-  scene.add(new THREE.HemisphereLight(0x8fa6bd, 0x0a0d11, 0.9));
-  const keyLight = new THREE.DirectionalLight(0xffe0b8, 1.15);
+  scene.add(new THREE.HemisphereLight(0xc6d8ea, 0x30251d, 1.9));
+  const keyLight = new THREE.DirectionalLight(0xffe0b8, 2.15);
   keyLight.position.set(4.5, 8, 4.5);
   keyLight.castShadow = true;
   keyLight.shadow.mapSize.set(1024, 1024);
@@ -259,9 +265,15 @@ export function createThirdPersonStage(
   keyLight.shadow.camera.near = 0.5;
   keyLight.shadow.camera.far = 24;
   scene.add(keyLight);
-  const rimLight = new THREE.DirectionalLight(0x5d8db3, 0.4);
+  const rimLight = new THREE.DirectionalLight(0x7fa8cc, 0.75);
   rimLight.position.set(-5, 4, -4);
   scene.add(rimLight);
+  // 角色近景补光：避免消防服和居民外观陷在阴影里。
+  const characterLight = new THREE.PointLight(0xffd9ad, 2.4, 8, 2);
+  scene.add(characterLight);
+  // 门内/转角的柔和补光：不模拟真实灯具，只保证教学时能看清门口与去路。
+  const fillLight = new THREE.PointLight(0xa9c6e2, 1.15, 9, 2);
+  scene.add(fillLight);
 
   /** 普通房间的全部几何；进入楼梯井时整体隐藏。 */
   const floorRoot = new THREE.Group();
@@ -539,6 +551,7 @@ export function createThirdPersonStage(
       return;
     }
     floorWorld = createFloorWorld(floorPlan, worldStates);
+    wallFadeState.clear();
     floorWorld.group.position.y = floorPlan.floor * SHAFT_LEVEL_H;
     floorRoot.add(floorWorld.group);
     floorWorld.setDoors(openDoorIds);
@@ -824,6 +837,38 @@ export function createThirdPersonStage(
   fallback.add(stripe);
   bodyPivot.add(fallback);
 
+  // 居民教学使用独立便装形象，不与消防头盔/空呼共用材质。
+  const residentAvatar = new THREE.Group();
+  const coatMaterial = new THREE.MeshStandardMaterial({ color: 0x8a674c, roughness: 0.92 });
+  const trousersMaterial = new THREE.MeshStandardMaterial({ color: 0x303946, roughness: 0.95 });
+  const skinMaterial = new THREE.MeshStandardMaterial({ color: 0xc99772, roughness: 0.82 });
+  const hairMaterial = new THREE.MeshStandardMaterial({ color: 0x2d241f, roughness: 0.95 });
+  const addResidentPart = (
+    geometry: THREE.BufferGeometry,
+    material: THREE.Material,
+    x: number,
+    y: number,
+    z: number
+  ): THREE.Mesh => {
+    const part = new THREE.Mesh(geometry, material);
+    part.position.set(x, y, z);
+    part.castShadow = true;
+    residentAvatar.add(part);
+    return part;
+  };
+  addResidentPart(new THREE.CapsuleGeometry(0.25, 0.58, 5, 10), coatMaterial, 0, 0.98, 0);
+  const residentHead = addResidentPart(new THREE.SphereGeometry(0.18, 14, 12), skinMaterial, 0, 1.48, 0);
+  const hair = addResidentPart(new THREE.SphereGeometry(0.188, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.55), hairMaterial, 0, 1.53, 0);
+  hair.scale.z = 1.04;
+  const residentArmLeft = addResidentPart(new THREE.CapsuleGeometry(0.07, 0.48, 4, 8), coatMaterial, -0.32, 0.98, 0);
+  const residentArmRight = addResidentPart(new THREE.CapsuleGeometry(0.07, 0.48, 4, 8), coatMaterial, 0.32, 0.98, 0);
+  const residentLegLeft = addResidentPart(new THREE.CapsuleGeometry(0.09, 0.52, 4, 8), trousersMaterial, -0.12, 0.4, 0);
+  const residentLegRight = addResidentPart(new THREE.CapsuleGeometry(0.09, 0.52, 4, 8), trousersMaterial, 0.12, 0.4, 0);
+  residentArmLeft.rotation.z = 0.1;
+  residentArmRight.rotation.z = -0.1;
+  residentAvatar.visible = false;
+  bodyPivot.add(residentAvatar);
+
   const blobShadow = new THREE.Mesh(
     new THREE.CircleGeometry(0.42, 24),
     new THREE.MeshBasicMaterial({
@@ -911,6 +956,9 @@ export function createThirdPersonStage(
   let feetY = 0;
 
   let model: CrewModel | null = null;
+  let role: 'resident' | 'firefighter' = 'firefighter';
+  let lessonView = false;
+  let configuredRole = '';
   let currentClip = '';
   let disposed = false;
   let heading = Math.PI / 2;
@@ -923,6 +971,19 @@ export function createThirdPersonStage(
   let lastLookAt = 0;
   /** 上次刷新邻房地砖火场配色的时间。 */
   let lastWorldPaint = 0;
+
+  /** 居民使用便装低模；消防员保留骨骼动画模型。 */
+  function applyRoleAppearance(nextRole: 'resident' | 'firefighter'): void {
+    role = nextRole;
+    if (configuredRole !== nextRole) {
+      configuredRole = nextRole;
+      distance = nextRole === 'resident' ? 4.15 : 3.85;
+    }
+    const isResident = role === 'resident';
+    residentAvatar.visible = isResident;
+    fallback.visible = !model && !isResident;
+    if (model) model.root.visible = !isResident;
+  }
 
   function playClip(name: string): void {
     if (!model || currentClip === name) return;
@@ -962,6 +1023,7 @@ export function createThirdPersonStage(
       charFadeApplied = -1;
       charFadeTransparent = false;
       playClip('Idle');
+      applyRoleAppearance(role);
     })
     .catch(() => {
       // GLB 不可用：保留胶囊角色，玩法不受影响。
@@ -969,9 +1031,9 @@ export function createThirdPersonStage(
 
   // —— 相机状态与触控 ——
   let yaw = -Math.PI / 2;
-  let pitch = 0.3;
-  // 默认距离略小于半个房间，镜头多数时间留在室内，避免围护墙频繁消失。
-  let distance = 2.7;
+  let pitch = 0.38;
+  // 教学第三人称保留足够视野看到门、地面路线和角色；弹簧臂仍会在窄处收近。
+  let distance = 3.85;
   /** 弹簧臂当前长度：被挡时立即缩短，障碍消失后缓慢弹回。 */
   let armLength = distance;
   /** 楼梯井里因空间不足而平滑抬高的量（米）。 */
@@ -993,6 +1055,8 @@ export function createThirdPersonStage(
   const raycaster = new THREE.Raycaster();
   let lastActorX = Number.NaN;
   let lastActorZ = Number.NaN;
+  /** 普通房间墙体的遮挡淡出状态；key 为墙段，value 为当前不透明度。 */
+  const wallFadeState = new Map<THREE.Mesh, number>();
 
   const pointers = new Map<number, { x: number; y: number }>();
   let dragging = false;
@@ -1198,6 +1262,126 @@ export function createThirdPersonStage(
     });
   }
 
+  /** 相机与角色之间的外墙淡出；只处理实体墙，门、家具与楼梯仍参与碰撞。 */
+  function updateWallOcclusion(
+    look: THREE.Vector3,
+    cameraPosition: THREE.Vector3,
+    baseY: number,
+    dt: number,
+    snap: boolean
+  ): void {
+    if (!floorWorld) return;
+    const world = floorWorld;
+    // 从胸口而不是视线焦点发射：镜头俯角较大时，从眼部向上的射线会越过
+    // 墙顶，导致整面墙挡住画面却没有触发淡出。
+    const origin = look.clone();
+    origin.y = baseY + 1.05;
+    const offset = cameraPosition.clone().sub(origin);
+    const reach = offset.length();
+    if (reach < 0.35) return;
+    const dir = offset.multiplyScalar(1 / reach);
+    raycaster.set(origin, dir);
+    raycaster.near = 0.05;
+    raycaster.far = reach;
+    const hits = raycaster.intersectObjects(world.colliders, true);
+    const occluders = new Set<THREE.Mesh>();
+    const collectWall = (object: THREE.Object3D): void => {
+      let node: THREE.Object3D | null = object;
+      while (node && node !== world.group) {
+        if (node.userData.doorOccluder && !lessonView) return;
+        if (node.userData.wallOccluder && node instanceof THREE.Mesh) {
+          occluders.add(node);
+          break;
+        }
+        node = node.parent;
+      }
+    };
+    for (const hit of hits) collectWall(hit.object);
+    if (lessonView && floorPlan && currentRoomId) {
+      const room = floorPlan.byId[currentRoomId];
+      // 角色已进屋而镜头仍在走廊时，沿角色→相机方向补探一次；即使射线
+      // 先命中门板/门框，也把这一侧墙淡出，避免画面只剩一条门洞。
+      const cameraOutsideRoom =
+        room &&
+        (Math.abs(cameraPosition.x - room.center.x) > ROOM / 2 + 0.35 ||
+          Math.abs(cameraPosition.z - room.center.z) > ROOM / 2 + 0.35);
+      if (cameraOutsideRoom) {
+        // 射线可能恰好从门洞穿过；教学关直接淡出朝向镜头的整面墙，
+        // 保证搜索时能看到室内，而不是只看到门洞中的一条画面。
+        const dx = cameraPosition.x - room.center.x;
+        const dz = cameraPosition.z - room.center.z;
+        const facingSide: Side =
+          Math.abs(dx) >= Math.abs(dz) ? (dx < 0 ? 'west' : 'east') : dz < 0 ? 'south' : 'north';
+        const boundary =
+          facingSide === 'west'
+            ? room.bounds.x
+            : facingSide === 'east'
+              ? room.bounds.x + room.bounds.w
+              : facingSide === 'south'
+                ? room.bounds.z
+                : room.bounds.z + room.bounds.d;
+        for (const object of world.colliders) {
+          if (
+            object.userData.wallOccluder &&
+            object instanceof THREE.Mesh
+          ) {
+            // 共享墙可能由走廊一侧持有，因此按当前房间的几何边界匹配，
+            // 而不是只检查 mesh 所属的 room id。
+            const along = facingSide === 'east' || facingSide === 'west'
+              ? object.position.z
+              : object.position.x;
+            const cross = facingSide === 'east' || facingSide === 'west'
+              ? object.position.x
+              : object.position.z;
+            const alongMin = facingSide === 'east' || facingSide === 'west'
+              ? room.bounds.z
+              : room.bounds.x;
+            const alongMax = facingSide === 'east' || facingSide === 'west'
+              ? room.bounds.z + room.bounds.d
+              : room.bounds.x + room.bounds.w;
+            if (
+              Math.abs(cross - boundary) < 0.3 &&
+              along > alongMin - 0.2 &&
+              along < alongMax + 0.2
+            ) {
+              occluders.add(object);
+            }
+          }
+        }
+      }
+    }
+    const fadeRate = snap ? 100 : 10;
+    for (const [mesh, current] of wallFadeState) {
+      if (occluders.has(mesh)) continue;
+      const material = mesh.material as THREE.MeshStandardMaterial;
+      const next = current + (1 - current) * (1 - Math.exp(-6 * dt));
+      if (next > 0.985) {
+        material.opacity = 1;
+        material.transparent = false;
+        material.depthWrite = true;
+        material.needsUpdate = true;
+        wallFadeState.delete(mesh);
+      } else {
+        material.opacity = next;
+        wallFadeState.set(mesh, next);
+      }
+    }
+    for (const mesh of occluders) {
+      const material = mesh.material as THREE.MeshStandardMaterial;
+      if (!material.userData.wallFadeBase) {
+        material.userData.wallFadeBase = material.opacity;
+      }
+      const current = wallFadeState.get(mesh) ?? material.opacity;
+      const target = lessonView ? 0.08 : 0.16;
+      const next = current + (target - current) * (1 - Math.exp(-fadeRate * Math.max(dt, 0.25)));
+      material.transparent = true;
+      material.depthWrite = next > 0.55;
+      material.opacity = next;
+      material.needsUpdate = true;
+      wallFadeState.set(mesh, next);
+    }
+  }
+
   function updateCamera(
     px: number,
     pz: number,
@@ -1344,10 +1528,12 @@ export function createThirdPersonStage(
     }
     camera.position.copy(camPos);
     camera.lookAt(look);
+    updateWallOcclusion(look, camPos, baseY, dt, snap);
   }
 
   function sync(input: ThirdPersonSyncInput): void {
     const { room, actor, markers } = input;
+    lessonView = input.lesson === true;
     const dt = clamp(input.dt, 0, 0.1);
     // 主循环已按小步推进逻辑，但渲染每帧只调用一次。相机阻尼若也截到
     // 0.1s，软件渲染的长帧会让镜头迟迟无法绕开墙体；使用真实帧时间。
@@ -1451,6 +1637,9 @@ export function createThirdPersonStage(
     lastActorX = px;
     lastActorZ = pz;
     playerRoot.position.set(px, groundY, pz);
+    characterLight.position.set(px, groundY + 2.4, pz + 1.2);
+    fillLight.position.set(px, groundY + 3.1, pz - 1.6);
+    applyRoleAppearance(input.role ?? 'firefighter');
     // 瞬移/跨房间或镜头重置时，角色朝向镜头正前方，避免面对墙。
     if (snap) {
       heading = yaw + Math.PI;
@@ -1488,6 +1677,14 @@ export function createThirdPersonStage(
       const bob = walking > 0.02 ? Math.abs(Math.sin(walkPhase)) * 0.045 * walking : 0;
       fallback.position.y += (bob - fallback.position.y) * (1 - Math.exp(-14 * dt));
       fallback.rotation.z = walking > 0.02 ? Math.sin(walkPhase) * 0.035 * walking : 0;
+      if (role === 'resident') {
+        const swing = Math.sin(walkPhase) * 0.45 * walking;
+        residentArmLeft.rotation.x = swing;
+        residentArmRight.rotation.x = -swing;
+        residentLegLeft.rotation.x = -swing * 0.7;
+        residentLegRight.rotation.x = swing * 0.7;
+        residentAvatar.position.y = Math.abs(Math.sin(walkPhase)) * 0.025 * walking;
+      }
     }
 
     // 居民：按状态摆放；昏迷/死亡躺倒。

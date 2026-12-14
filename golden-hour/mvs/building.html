@@ -1555,7 +1555,11 @@
       body.lesson-mode #daily-link, body.lesson-mode #single-link { display: none !important; }
       body.lesson-mode .hud-field:has(#mission-select),
       body.lesson-mode .hud-field:has(#layout-select),
-      body.lesson-mode .telemetry > div:last-child { display: none; }
+      body.lesson-mode .telemetry > div:last-child,
+      body.lesson-mode #hud-wind { display: none; }
+      body.lesson-mode #hud-air { color: var(--muted); }
+      body.lesson-mode .telemetry > div:has(#hud-wind),
+      body.lesson-mode[data-lesson-role="resident"] .telemetry > div:has(#hud-air) { display: none; }
       body.lesson-mode .scene-link a[href="./"] { color: var(--accent); }
 
       #lesson-dialog-root[hidden] { display: none; }
@@ -1633,6 +1637,152 @@
         .lesson-dialog-backdrop { padding: 10px; }
         .lesson-dialog { max-height: 92vh; padding: 18px; }
       }
+      @media (min-width: 901px) {
+        body.lesson-mode #building-canvas {
+          width: calc(100vw - 24px);
+          height: calc(100vh - 96px);
+        }
+        body.lesson-mode #routes-panel {
+          top: auto;
+          left: 50%;
+          right: auto;
+          bottom: 16px;
+          width: min(860px, calc(100vw - 360px));
+          max-height: none;
+          transform: translateX(-50%);
+          padding: 0;
+          overflow: visible;
+          border-color: rgba(229,181,103,.24);
+          border-radius: 14px;
+          background: linear-gradient(180deg, rgba(15,20,26,.95), rgba(9,12,16,.98));
+          box-shadow: 0 14px 44px rgba(0,0,0,.42);
+        }
+        body.lesson-mode #routes-panel { display: flex; flex-direction: column; }
+        body.lesson-mode #routes-panel .mission-summary,
+        body.lesson-mode #routes-panel .scene-link { display: none; }
+        body.lesson-mode #routes-panel .actions { display: block; margin: 0; padding: 0; border: 0; }
+        body.lesson-mode #routes-panel #reset-btn {
+          position: absolute; top: 9px; right: 12px; z-index: 2;
+          min-height: 26px; padding: 3px 9px; border-radius: 7px;
+          background: transparent; color: var(--muted); font-size: 10px;
+        }
+        body.lesson-mode #routes-panel #reset-btn:hover { color: var(--ink); border-color: var(--line); }
+        body.lesson-mode .panel-tabs { display: none; }
+        body.lesson-mode [data-panel="routes"] { order: 1; min-height: 0; }
+        body.lesson-mode [data-panel="routes"] h2 { display: none; }
+        body.lesson-mode #lesson-actions { margin: 0; padding: 12px 14px 7px; border: 0; background: transparent; }
+        body.lesson-mode .lesson-guide { padding-right: 62px; font-size: 14px; line-height: 1.5; }
+        body.lesson-mode .lesson-manual-hint { margin: 7px 0 0; color: #7f8790; font: 10px/1.4 var(--sans); }
+        body.lesson-mode .telemetry {
+          order: 2; display: flex; flex-wrap: wrap; gap: 4px 16px;
+          margin: 0; padding: 0 16px 9px; font-size: 10px;
+        }
+        body.lesson-mode .telemetry > div { display: flex; gap: 5px; align-items: baseline; }
+        body.lesson-mode .telemetry span { color: #737c86; }
+        body.lesson-mode .telemetry b { color: #b9c0c7; font-weight: 600; }
+        body.lesson-mode #routes-panel .actions { order: 3; }
+        body.lesson-mode .lesson-action-buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 9px; }
+        body.lesson-mode .lesson-actions button {
+          width: auto; min-width: 160px; min-height: 46px; flex: 1 1 180px;
+          padding: 8px 13px; border-radius: 9px;
+        }
+        body.lesson-mode .lesson-actions button b { font-size: 13px; }
+        body.lesson-mode .lesson-actions button.primary {
+          border-color: rgba(229,181,103,.72);
+          background: rgba(229,181,103,.13);
+          box-shadow: inset 0 0 0 1px rgba(229,181,103,.06);
+        }
+        body.lesson-mode #lesson-competencies {
+          position: absolute;
+          left: 10px;
+          bottom: calc(100% + 8px);
+          display: flex;
+          flex-wrap: wrap;
+          gap: 5px;
+          max-width: 100%;
+          margin: 0;
+          pointer-events: none;
+        }
+        body.lesson-mode .lesson-comp {
+          padding: 4px 8px; border-color: rgba(255,255,255,.1); border-radius: 999px;
+          background: rgba(9,12,16,.8); backdrop-filter: blur(5px);
+          font-size: 10px; gap: 6px;
+        }
+        body.lesson-mode .lesson-comp b { font-weight: 500; }
+        body.lesson-mode #log {
+          bottom: 16px; max-width: 270px; max-height: 74px; overflow: hidden;
+          opacity: .72; padding: 8px 10px; pointer-events: none;
+        }
+        body.lesson-mode #log p { display: none; margin: 0; font-size: 11px; line-height: 1.5; }
+        body.lesson-mode #log p:first-child { display: block; }
+        body.lesson-mode #interact, body.lesson-mode #scene-rescue {
+          bottom: var(--lesson-dock-clearance, 214px);
+        }
+        body.lesson-mode #cinema-caption {
+          bottom: calc(var(--lesson-dock-clearance, 214px) + 42px);
+        }
+        body.lesson-mode.lesson-traveling #routes-panel { opacity: .88; transition: opacity .2s ease; }
+        body.lesson-mode.lesson-traveling #lesson-actions { padding: 11px 14px; }
+        body.lesson-mode.lesson-traveling .lesson-action-buttons,
+        body.lesson-mode.lesson-traveling .lesson-manual-hint,
+        body.lesson-mode.lesson-traveling .telemetry { display: none; }
+        body.lesson-mode.lesson-traveling .lesson-guide::after {
+          content: ''; display: inline-block; width: 7px; height: 7px; margin-left: 9px;
+          border-radius: 50%; background: var(--accent); vertical-align: 1px;
+          animation: lesson-pulse 1s ease-in-out infinite;
+        }
+        @keyframes lesson-pulse { 50% { opacity: .25; transform: scale(.7); } }
+      }
+      @media (min-width: 1500px) {
+        body.lesson-mode #routes-panel { width: 900px; }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        body.lesson-mode.lesson-traveling .lesson-guide::after { animation: none; }
+      }
+      @media (max-width: 900px) {
+        body.lesson-mode #routes-panel {
+          top: auto; left: 8px; right: 8px; bottom: 8px; width: auto;
+          max-height: 46vh; padding: 0 12px; overflow-y: auto;
+        }
+        body.lesson-mode #routes-panel .mission-summary,
+        body.lesson-mode .panel-tabs,
+        body.lesson-mode #threat-line { display: none; }
+        body.lesson-mode .telemetry {
+          display: flex; flex-wrap: wrap; gap: 3px 14px;
+          margin: 0; padding: 0 0 8px; font-size: 10px;
+        }
+        body.lesson-mode .telemetry > div { display: flex; gap: 5px; }
+        body.lesson-mode #routes-panel .actions { display: block; }
+        body.lesson-mode #routes-panel #reset-btn {
+          position: absolute; top: 8px; right: 10px; z-index: 2;
+          min-height: 28px; padding: 3px 9px; font-size: 10px;
+          background: rgba(13,17,22,.88); color: var(--muted);
+        }
+        body.lesson-mode #lesson-actions { padding: 12px 0 8px; border: 0; background: transparent; }
+        body.lesson-mode .lesson-guide { padding-right: 58px; }
+        body.lesson-mode .lesson-competencies {
+          position: static; display: flex; overflow-x: auto; gap: 5px;
+          margin: 0 0 8px; padding-top: 2px;
+        }
+        body.lesson-mode .lesson-comp { flex: 0 0 auto; }
+        body.lesson-mode #log { display: none; }
+        body.lesson-mode #move-pad {
+          left: 12px; right: auto; transform: none;
+          bottom: calc(var(--lesson-dock-clearance, 46vh) - 10px);
+        }
+        body.lesson-mode #interact, body.lesson-mode #scene-rescue {
+          left: auto; right: 14px; transform: none;
+          bottom: calc(var(--lesson-dock-clearance, 46vh) - 10px);
+        }
+        body.lesson-mode #cinema-caption {
+          bottom: calc(var(--lesson-dock-clearance, 46vh) + 54px);
+        }
+      }
+      @media (max-width: 640px) {
+        body.lesson-mode #routes-panel { max-height: 48vh; }
+        body.lesson-mode #lesson-actions button { min-height: 46px; }
+        body.lesson-mode .lesson-manual-hint { font-size: 11px; }
+      }
     </style>
   </head>
   <body>
@@ -1671,9 +1821,9 @@
       <div class="mission-summary">
         <b id="hud-mission">--</b>
         <p id="mission-brief" class="mission-brief">--</p>
-        <div id="lesson-competencies" class="lesson-competencies" hidden aria-label="动作掌握清单"></div>
         <p id="threat-line" class="threat-line">风向会改变烟路。</p>
       </div>
+      <div id="lesson-competencies" class="lesson-competencies" hidden aria-label="动作掌握清单"></div>
       <div class="telemetry" aria-label="现场读数">
         <div><span>体力</span><b id="hud-stamina">--</b></div>
         <div><span>烟气</span><b id="hud-exposure">--</b></div>
