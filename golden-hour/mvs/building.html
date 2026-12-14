@@ -1550,8 +1550,12 @@
       .lesson-actions button.primary { border-color: rgba(229,181,103,.6); }
       body.lesson-mode #zones, body.lesson-mode #mission-select,
       body.lesson-mode #layout-select, body.lesson-mode .flow-help,
+      body.lesson-mode #routes,
       body.lesson-mode #save-btn, body.lesson-mode #continue-btn,
       body.lesson-mode #daily-link, body.lesson-mode #single-link { display: none !important; }
+      body.lesson-mode .hud-field:has(#mission-select),
+      body.lesson-mode .hud-field:has(#layout-select),
+      body.lesson-mode .telemetry > div:last-child { display: none; }
       body.lesson-mode .scene-link a[href="./"] { color: var(--accent); }
 
       #lesson-dialog-root[hidden] { display: none; }
@@ -1615,6 +1619,15 @@
       .lesson-hazards ul { margin: 6px 0 0; padding-left: 20px; color: #f0c0b2; font-size: 12px; }
       .lesson-no-hazard { color: var(--ok); font-size: 12px; }
       .lesson-report-note { color: var(--muted); font-size: 12px; line-height: 1.7; }
+      .lesson-outcome-links { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; margin: 16px 0 4px; }
+      .lesson-outcome-link {
+        display: inline-flex; align-items: center; min-height: 40px; padding: 8px 14px;
+        border: 1px solid var(--line); border-radius: 8px; color: var(--ink);
+        text-decoration: none; font: 600 13px/1.3 var(--sans);
+      }
+      .lesson-outcome-link.primary { border-color: var(--accent); color: var(--accent); background: rgba(229,181,103,.1); }
+      .lesson-outcome-link:hover { border-color: var(--accent); text-decoration: none; }
+      .lesson-outcome-link:focus-visible { outline: 2px solid #ffd479; outline-offset: 2px; }
       @media (max-width: 720px) {
         .lesson-report-grid { grid-template-columns: 1fr; }
         .lesson-dialog-backdrop { padding: 10px; }

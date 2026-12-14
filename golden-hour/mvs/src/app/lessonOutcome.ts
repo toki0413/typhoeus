@@ -23,16 +23,16 @@ export function renderLessonReport(
   container: HTMLElement,
   evaluation: LessonEvaluation
 ): void {
+  const shelterPath = evaluation.items.find((item) => item.id === 'shelter')?.status !== 'not-applicable';
   const completedText = evaluation.taskCompleted
     ? evaluation.role === 'resident'
-      ? evaluation.hazards.some((action) => action.id === 'route:run-smoke')
-        ? '已穿过浓烟到达一层安全出口'
-        : evaluation.items.find((item) => item.id === 'shelter')?.status !==
-            'not-applicable'
-          ? '已退回安全房间，关门待援'
+      ? shelterPath
+        ? '已退回安全房间，关门待援并发出求救信号'
+        : evaluation.hazards.some((action) => action.id === 'route:run-smoke')
+          ? '已穿过浓烟到达一层安全出口；本次危险操作已留痕'
           : '已安全撤离到一层出口'
       : '已完成搜救、交接并撤回一层'
-    : '未完成全部任务流程';
+    : '流程未完成；已完成的步骤与危险操作仍保留在复盘里';
 
   const summary = evaluation.taskCompleted
     ? `任务完成 · 动作掌握 ${evaluation.mastered}/${evaluation.total}`

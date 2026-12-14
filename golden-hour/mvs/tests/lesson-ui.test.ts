@@ -71,4 +71,17 @@ describe('lessonDialog', () => {
     expect(root.querySelectorAll('input[type="checkbox"]').length).toBe(4);
     expect(root.textContent).toContain('所需支援');
   });
+
+  it('补报时回填已记录的选项，取消后可再次打开', () => {
+    const root = document.getElementById('root')!;
+    const api = createLessonDialog(root);
+    api.openAlarm('resident', () => {}, undefined, ['alarm:address']);
+    const checked = root.querySelectorAll<HTMLInputElement>('input[name="lesson-report"]:checked');
+    expect([...checked].map((input) => input.value)).toEqual(['alarm:address']);
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(api.isOpen()).toBe(false);
+    api.openAlarm('resident', () => {}, undefined, ['alarm:address']);
+    expect(root.querySelectorAll('input[name="lesson-report"]').length).toBe(3);
+    expect(api.isOpen()).toBe(true);
+  });
 });

@@ -221,7 +221,7 @@ export function evaluateLesson(
       case 'air-return':
         return {
           ...definition,
-          ...statusFor(progress, ['air:return'], ['air:ignore-warning']),
+          ...statusFor(progress, ['air:return'], []),
         };
       default:
         return { ...definition, status: 'pending', detail: '尚未完成这项训练的关键动作。' };

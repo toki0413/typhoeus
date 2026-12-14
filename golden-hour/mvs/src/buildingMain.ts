@@ -505,9 +505,14 @@ function closeLessonDialog(): void {
   updateHud();
 }
 
-function cancelLessonModal(): void {
+function cancelLessonModal(encounterId?: string): void {
+  if (encounterId) lessonEncounterSeen.delete(encounterId);
   quizOpen = false;
   pendingEncounterLink = null;
+  pendingTransitLink = null;
+  activePathLinkId = null;
+  routeQueue = [];
+  clearAutoPathOnly();
   acc = 0;
   updateHud();
 }
@@ -517,22 +522,45 @@ function openLessonAlarm(): void {
   quizOpen = true;
   acc = 0;
   pendingEncounterLink = null;
+  const reportPrefix = lessonRole === 'resident' ? 'alarm:' : 'radio:';
+  const checked = Object.keys(lessonProgress?.actions ?? {}).filter((id) =>
+    id.startsWith(reportPrefix)
+  );
   lessonDialog.openAlarm(
     lessonRole,
-    (checked) => {
+    (selected) => {
       quizOpen = false;
-      for (const actionId of checked) rememberLessonAction(actionId);
+      for (const actionId of selected) rememberLessonAction(actionId);
+      const complete =
+        lessonRole === 'resident'
+          ? ['alarm:address', 'alarm:floor-fire', 'alarm:trapped'].every((id) =>
+              selected.includes(id) || lessonActionDone(id)
+            )
+          : ['radio:location', 'radio:fire', 'radio:trapped', 'radio:need'].every((id) =>
+              selected.includes(id) || lessonActionDone(id)
+            );
       if (lessonRole === 'resident') {
-        lessonAlarmDone = true;
-        addLog('119 已接通：地址、楼层火情和被困位置已报告。', 'ok');
+        lessonAlarmDone = complete;
+        addLog(
+          complete
+            ? '119 报警信息已补全：地址、楼层火情和被困位置。'
+            : '报警已记录，但还有漏项；可随时点击“补报信息”。',
+          complete ? 'ok' : 'danger'
+        );
       } else {
-        lessonReportSent = true;
-        addLog('到场报告已发送：位置、火情、被困与支援需求。', 'ok');
+        lessonReportSent = complete;
+        addLog(
+          complete
+            ? '到场报告已完整发送：位置、火情、被困与支援需求。'
+            : '到场报告还有漏项；可随时点击“补报信息”。',
+          complete ? 'ok' : 'danger'
+        );
       }
       acc = 0;
       updateHud();
     },
-    cancelLessonModal
+    () => cancelLessonModal(),
+    checked
   );
 }
 
@@ -566,7 +594,7 @@ function showLessonEncounter(encounter: LessonEncounter): void {
   lessonDialog.openEncounter(
     encounter,
     (choice) => applyEncounterChoice(encounter, choice),
-    cancelLessonModal
+    () => cancelLessonModal(encounter.id)
   );
 }
 
@@ -612,6 +640,13 @@ function applyEncounterChoice(encounter: LessonEncounter, choice: EncounterChoic
   }
 
   if (choice.returnRoute && lessonRole === 'firefighter') {
+    const total = crowd?.residents.length ?? 0;
+    if ((crowd?.rescued ?? 0) < total) {
+      pendingEncounterLink = null;
+      addLog('202 仍有被困者未完成交接，不能提前返程。先完成搜索与门口确认。', 'danger');
+      updateHud();
+      return;
+    }
     rememberLessonAction('air:return');
     lessonReturnStarted = true;
     lessonTaskCompleted = true;
@@ -691,7 +726,6 @@ function allowLessonAccess(link: RoomLink, proceed: () => void): boolean {
       link.b === 'stair-F0';
     if (
       goingTowardExit &&
-      currentRoom !== 'room-201-F1' &&
       (link.kind === 'stair' ||
         link.a === 'corridor-F1' ||
         link.b === 'corridor-F1' ||
@@ -742,26 +776,6 @@ function allowLessonAccess(link: RoomLink, proceed: () => void): boolean {
       return false;
     }
     pendingEncounterLink = null;
-  }
-
-  if (
-    lessonRole === 'firefighter' &&
-    currentRoom === 'room-202-F1' &&
-    !lessonTaskCompleted &&
-    ((crowd?.rescued ?? 0) > 0 || actor.air <= 0.28) &&
-    !lessonReturnStarted &&
-    !lessonEncounterSeen.has('firefighter-air-return')
-  ) {
-    const encounter = encounterFor({
-      role: 'firefighter',
-      currentRoom,
-      air: actor.air,
-      rescued: crowd?.rescued ?? 0,
-    });
-    if (encounter) {
-      showLessonEncounter(encounter);
-      return false;
-    }
   }
 
   proceed();
@@ -836,6 +850,10 @@ function runLessonAction(action: string): void {
       routeQueue = [];
       beginAccessApproach(link, true);
     }
+    return;
+  }
+  if (action === 'next-route') {
+    takeRoute(0);
     return;
   }
   if (action === 'measure-door') {
@@ -935,8 +953,13 @@ function runLessonAction(action: string): void {
     return;
   }
   if (action === 'air-return') {
+    const total = crowd?.residents.length ?? 0;
     if ((crowd?.rescued ?? 0) <= 0) {
       addLog('至少完成一名被困者交接后再报告返程。', 'danger');
+      return;
+    }
+    if ((crowd?.rescued ?? 0) < total) {
+      addLog('202 仍有被困者未完成交接，先完成搜救与门口确认。', 'danger');
       return;
     }
     rememberLessonAction('air:return');
@@ -964,8 +987,8 @@ function runLessonAction(action: string): void {
     const id = action === 'lesson-rescue-a' ? 'lesson-202-a' : 'lesson-202-b';
     const resident = crowd?.residents.find((item) => item.id === id);
     if (!resident) return;
-    if (resident.hidden && !lessonCornersChecked) {
-      addLog('还没排查到这个角落，先搜索房间。', 'danger');
+    if (!lessonCornersChecked || !lessonMarked202) {
+      addLog('先完成 202 角落排查与搜索标记，再牵引被困者。', 'danger');
       return;
     }
     const distance = Math.hypot(resident.x - actor.x, resident.z - actor.z);
@@ -993,6 +1016,20 @@ function lessonActionButton(id: string, label: string, hint = '', primary = fals
   </button>`;
 }
 
+/** 路线是真实可执行的下一步；教学卡内按钮避免玩家在多个旧路线按钮间猜选。 */
+function lessonNextRouteButton(): string {
+  const route = routes[0];
+  if (!route || route.steps.length === 0) return '';
+  const first = route.steps[0];
+  const destination = first.a === currentRoom ? first.b : first.a;
+  return lessonActionButton(
+    'next-route',
+    `前往${roomDisplayName(destination)}`,
+    `${ROUTE_STEP_LABEL[first.kind] ?? first.kind} · 约 ${first.time.toFixed(0)} 秒`,
+    true
+  );
+}
+
 /** 教学任务卡：按身份、房间和阶段提供明确的下一步，不依赖旧任务目标。 */
 function renderLessonActions(): void {
   const box = document.getElementById('lesson-actions');
@@ -1000,19 +1037,9 @@ function renderLessonActions(): void {
   if (!box || !competencies || !lessonRole || !lessonProgress) return;
 
   const at202 = currentRoom === 'room-202-F1';
-  const at202Door =
-    (currentRoom === 'corridor-F1' &&
-      routes.some((route) =>
-        route.steps.some(
-          (link) =>
-            (link.a === 'corridor-F1' && link.b === 'room-202-F1') ||
-            (link.b === 'corridor-F1' && link.a === 'room-202-F1')
-        )
-      )) ||
-    (currentRoom === 'corridor-F1' &&
-      Math.hypot(actor.x - 2.1, actor.z) < 2.2);
-  lessonAt202Door = at202Door;
+  const at202Door = currentRoom === 'corridor-F1';
   const rescued = crowd?.rescued ?? 0;
+  const allCrowdRescued = (crowd?.residents.length ?? 0) > 0 && rescued >= (crowd?.residents.length ?? 0);
   const escorted = crowd?.residents.some((item) => item.escorted) ?? false;
   const residentRows = (crowd?.residents ?? [])
     .filter((item) => !item.rescued && !item.dead)
@@ -1026,54 +1053,74 @@ function renderLessonActions(): void {
   let guide = '';
 
   if (lessonRole === 'resident') {
-    if (!lessonAlarmDone) {
-      guide = '第一步：拨打 119，说清地址、楼层火情和被困位置。';
-      actions = lessonActionButton('alarm', '拨打 119', '地址 · 火情 · 被困', true);
-    } else if (lessonShelterStage === 0) {
+    const alarmComplete = ['alarm:address', 'alarm:floor-fire', 'alarm:trapped'].every(
+      lessonActionDone
+    );
+    if (!alarmComplete) {
+      guide = lessonAlarmDone
+        ? '报警还有漏项，可补报；也可以先沿路线撤离。'
+        : '第一步：拨打 119，说清地址、楼层火情和被困位置。';
+      actions += lessonActionButton(
+        'alarm',
+        lessonAlarmDone ? '补报漏项' : '拨打 119',
+        '地址 · 火情 · 被困',
+        !lessonAlarmDone
+      );
+    }
+    if (lessonShelterStage === 0) {
       guide =
         currentRoom === 'room-201-F1'
-          ? '离开 201，沿走廊前往楼梯口。看到浓烟时先判断，再选择低姿通过或退回待援。'
-          : '沿路线向一层出口移动；楼梯口有烟时不要犹豫太久。';
-    } else if (lessonShelterStage === 1) {
-      guide = '已选择关门待援：依次关门、封堵门缝、到窗口求救。';
-      actions = [
+          ? '离开 201，沿路线前往一层出口。遇到浓烟时选择低姿通过或退回待援。'
+          : '沿路线向一层出口移动；到楼梯口时先判断烟量。';
+      actions += lessonNextRouteButton();
+    } else if (lessonShelterStage === 1 && currentRoom !== 'room-201-F1') {
+      guide = '正在退回 201。先沿路线回到房间，再关门封缝。';
+      actions += lessonNextRouteButton();
+    } else if (lessonShelterStage > 0 && !lessonActionDone('shelter:window-signal')) {
+      guide = '已回到 201：依次关门、封堵门缝、到窗口求救。';
+      actions += [
         !lessonActionDone('shelter:close-door')
           ? lessonActionButton('shelter-close', '退回并关上房门', '阻止烟气进入', true)
           : '',
-        lessonActionDone('shelter:close-door') &&
-        !lessonActionDone('shelter:seal-gap')
+        lessonActionDone('shelter:close-door') && !lessonActionDone('shelter:seal-gap')
           ? lessonActionButton('shelter-seal', '封堵门缝', '湿毛巾或衣物')
           : '',
-        lessonActionDone('shelter:seal-gap') &&
-        !lessonActionDone('shelter:window-signal')
+        lessonActionDone('shelter:seal-gap') && !lessonActionDone('shelter:window-signal')
           ? lessonActionButton('window-signal', '到窗口发出求救信号', '亮色衣物 + 呼救', true)
           : '',
       ].join('');
-    } else {
-      guide = '待援动作已完成，保持在窗边安全位置，等待救援。';
+    } else if (lessonActionDone('shelter:window-signal')) {
+      guide = '求救动作已完成，保持在窗边安全位置，等待救援。';
     }
   } else {
-    if (!lessonReportSent) {
-      guide = '第一步：完成到场无线电报告：位置、火情、被困、支援。';
-      actions = lessonActionButton('radio', '到场无线电报告', '四项报告', true);
-    } else if (!lessonTaskCompleted) {
-      if (!at202 && currentRoom !== def.startRoom) {
-        guide =
-          currentRoom === 'corridor-F1'
-            ? '202 就在走廊东侧。到门前先测温、冷却、控制开门。'
-            : '沿路线经门厅、0F 楼梯间上到 1F，再进入走廊前往 202。';
-        const to202 = routes[0]?.steps.find(
-          (link) =>
-            (link.a === 'corridor-F1' && link.b === 'room-202-F1') ||
-            (link.b === 'corridor-F1' && link.a === 'room-202-F1')
-        );
-        if (currentRoom === 'corridor-F1' && to202 && !lessonDoorControlled) {
-          actions = lessonActionButton('approach-202', '前往 202 房门', '靠近后进行测温与冷却', true);
+    const radioComplete = ['radio:location', 'radio:fire', 'radio:trapped', 'radio:need'].every(
+      lessonActionDone
+    );
+    if (!radioComplete) {
+      guide = lessonReportSent
+        ? '到场报告还有漏项，可补报；搜救流程仍可继续。'
+        : '第一步：完成到场无线电报告：位置、火情、被困、支援。';
+      actions += lessonActionButton(
+        'radio',
+        lessonReportSent ? '补报漏项' : '到场无线电报告',
+        '位置 · 火情 · 被困 · 支援',
+        !lessonReportSent
+      );
+    }
+    if (!lessonTaskCompleted) {
+      if (!at202) {
+        if (!radioComplete) guide += ' 完成报告后沿路线前往 202。';
+        else if (currentRoom === 'corridor-F1') guide = '202 就在走廊东侧。到门前先测温、冷却、控制开门。';
+        else guide = '沿路线经门厅、0F 楼梯间上到 1F，再进入走廊前往 202。';
+        if (currentRoom === 'corridor-F1' && !lessonDoorControlled) {
+          actions += lessonActionButton('approach-202', '前往 202 房门', '靠近后进行测温与冷却', true);
+        } else if (currentRoom !== 'corridor-F1') {
+          actions += lessonNextRouteButton();
         }
       }
       if (at202Door && !at202 && !lessonDoorControlled) {
         guide = '到达 202 门外：先测门温，再冷却，最后控制开门。';
-        actions = [
+        actions += [
           !lessonDoorMeasured ? lessonActionButton('measure-door', '测量 202 门温', '手背/测温仪', true) : '',
           lessonDoorMeasured && !lessonDoorCooled
             ? lessonActionButton('cool-door', '冷却门板', '降温并降低回燃风险', true)
@@ -1084,41 +1131,49 @@ function renderLessonActions(): void {
         ].join('');
       }
       if (at202) {
-        guide = lessonCornersChecked
-          ? '发现被困者后靠近并牵引；到门口确认交接。完成后报告返程。'
-          : '先排查房间角落，再救援可见和躲藏的被困者。';
-        actions = [
+        const allRescued = allCrowdRescued;
+        guide = !lessonCornersChecked
+          ? '先排查房间角落，再完成搜索标记。'
+          : !lessonMarked202
+            ? '完成搜索标记后，再逐一牵引两名被困者并到门口交接。'
+            : allRescued
+              ? '两名被困者均已交接，报告返程并撤回一层。'
+              : '靠近并牵引被困者；已带离者先确认交接。两人都交接后返程。';
+        actions += [
           !lessonCornersChecked
             ? lessonActionButton('search-corners', '排查 202 各个角落', '床下 · 柜侧 · 窗帘后', true)
             : '',
           lessonCornersChecked && !lessonMarked202
-            ? lessonActionButton('mark-search', '完成搜索标记', '避免遗漏与重复进入')
+            ? lessonActionButton('mark-search', '完成搜索标记', '避免遗漏与重复进入', true)
             : '',
-          ...residentRows.map(({ item }) =>
-            item.escorted
-              ? lessonActionButton(
-                  `lesson-confirm-${item.id.endsWith('a') ? 'a' : 'b'}`,
-                  `确认交接${item.id.endsWith('a') ? '被困者 A' : '被困者 B'}`,
-                  '自动走到门口并交给急救组',
-                  true
-                )
-              : lessonActionButton(
-                  `lesson-rescue-${item.id.endsWith('a') ? 'a' : 'b'}`,
-                  `靠近并牵引${item.id.endsWith('a') ? '被困者 A' : '被困者 B'}`,
-                  '靠近后自动救援'
-                )
-          ),
-          rescued > 0
-            ? lessonActionButton('air-return', '报告搜救完成并返程', '保留空呼余量', true)
+          ...(lessonCornersChecked && lessonMarked202
+            ? residentRows.map(({ item }) =>
+                item.escorted
+                  ? lessonActionButton(
+                      `lesson-confirm-${item.id.endsWith('a') ? 'a' : 'b'}`,
+                      `确认交接${item.id.endsWith('a') ? '被困者 A' : '被困者 B'}`,
+                      '自动走到门口并交给急救组',
+                      true
+                    )
+                  : lessonActionButton(
+                      `lesson-rescue-${item.id.endsWith('a') ? 'a' : 'b'}`,
+                      `靠近并牵引${item.id.endsWith('a') ? '被困者 A' : '被困者 B'}`,
+                      '靠近后自动救援'
+                    )
+              )
+            : []),
+          allRescued
+            ? lessonActionButton('air-return', '报告搜救完成并返程', '两名被困者已交接', true)
             : '',
         ]
           .filter(Boolean)
           .join('');
       }
     } else if (currentRoom === def.startRoom) {
-      guide = '已撤回一层安全出口。';
+      guide = '已撤回一层安全出口，等待复盘。';
     } else {
-      guide = '沿来路返回一层安全出口；路线会逐段自动续走。';
+      guide = '沿来路返回一层安全出口；每段路确认后继续。';
+      actions += lessonNextRouteButton();
     }
   }
 
@@ -1134,6 +1189,7 @@ function renderLessonActions(): void {
     lessonMarked202,
     lessonTaskCompleted,
     rescued,
+    allCrowdRescued,
     escorted,
     Object.keys(lessonProgress.actions).sort().join(','),
     residentRows.map(({ item }) => `${item.id}:${item.escorted}:${item.x.toFixed(1)}:${item.z.toFixed(1)}`).join('|'),
@@ -1213,24 +1269,29 @@ function lessonOnEscortConfirmed(id: string): void {
     air: actor.air,
     rescued: crowd?.rescued ?? 0,
   });
-  if (encounter && !lessonEncounterSeen.has(encounter.id)) {
+  const allRescued = (crowd?.residents.length ?? 0) > 0 && (crowd?.rescued ?? 0) >= (crowd?.residents.length ?? 0);
+  if ((allRescued || actor.air <= 0.28) && encounter && !lessonEncounterSeen.has(encounter.id)) {
     pendingEncounterLink = null;
     showLessonEncounter(encounter);
   }
 }
 
-function lessonFinish(): void {
+function lessonFinish(completed = true, failureTitle?: string, failureBody?: string): void {
   if (ended || !lessonProgress || !lessonRole) return;
-  lessonTaskCompleted = true;
-  const evaluation = evaluateLesson(lessonProgress, true);
+  lessonTaskCompleted = completed;
+  const evaluation = evaluateLesson(lessonProgress, completed);
   ended = true;
   routeQueue = [];
   clearAutoPathOnly();
   quizOpen = false;
-  out.outcomeTitle.textContent =
-    lessonRole === 'resident' ? '201 被困 · 处置完成' : '202 搜救 · 任务完成';
-  out.outcomeBody.textContent =
-    lessonRole === 'resident'
+  out.outcomeTitle.textContent = failureTitle
+    ? failureTitle
+    : lessonRole === 'resident'
+      ? '201 被困 · 处置完成'
+      : '202 搜救 · 任务完成';
+  out.outcomeBody.textContent = failureBody
+    ? failureBody
+    : lessonRole === 'resident'
       ? '报警与现场决策已记录。任务完成不等于每个动作都规范，查看下方掌握情况。'
       : '搜救、标记、交接与返程已记录。查看四项动作掌握情况和危险操作留痕。';
   const report = document.getElementById('lesson-outcome');
@@ -1243,6 +1304,16 @@ function lessonFinish(): void {
   if (curve) curve.hidden = true;
   if (debrief) debrief.hidden = true;
   if (quiz) quiz.hidden = true;
+  let links = document.getElementById('lesson-outcome-links');
+  if (!links) {
+    links = document.createElement('div');
+    links.id = 'lesson-outcome-links';
+    links.className = 'lesson-outcome-links';
+    out.outcome.querySelector('.card')?.appendChild(links);
+  }
+  const otherRole = lessonRole === 'resident' ? 'firefighter' : 'resident';
+  links.innerHTML = `<a class="lesson-outcome-link primary" href="./building.html?lesson=${otherRole}${otherRole === 'firefighter' ? '&amp;audience=professional' : ''}">切换到${otherRole === 'resident' ? '居民线' : '消防线'}</a>
+    <a class="lesson-outcome-link" href="./">返回课程首页</a>`;
   out.outcome.classList.add('show');
   updateHud();
   const reset = document.getElementById('outcome-reset') as HTMLButtonElement | null;
@@ -1449,6 +1520,7 @@ if (layoutSelect) {
     }${unlocked ? '' : ' disabled'}>${label}</option>`;
   }).join('');
   layoutSelect.addEventListener('change', () => {
+    if (isLesson) return;
     const url = new URL(window.location.href);
     url.searchParams.set('layout', layoutSelect.value);
     // 手动换户型即退出任务模式，避免任务与户型互相矛盾。
@@ -1467,6 +1539,7 @@ if (missionSelect) {
         `<option value="${item.id}"${item.id === mission?.id ? ' selected' : ''}>${item.label}</option>`
     ).join('');
   missionSelect.addEventListener('change', () => {
+    if (isLesson) return;
     const url = new URL(window.location.href);
     if (missionSelect.value) {
       url.searchParams.set('mission', missionSelect.value);
@@ -2044,7 +2117,7 @@ function renderMission(): void {
 
 /** 触发到点的任务台词；每轮只写一次日志。 */
 function flushMissionBeats(): void {
-  if (!missionScript) return;
+  if (!missionScript || isLesson) return;
   const t = roomOf(targetRoom()).t;
   for (const beat of stepMissionScript(missionScript, t)) {
     addLog(`【${beat.speaker}】${beat.text}`, beat.kind ?? 'info');
@@ -2066,6 +2139,7 @@ function applyWindSchedule(): void {
 
 /** 把导演的新事件写进日志；坍塌会封锁链路，需要立刻刷新路线。 */
 function flushDirectorEvents(): void {
+  if (isLesson) return;
   for (; seenEvents < director.events.length; seenEvents++) {
     const event: DirectorEvent = director.events[seenEvents];
     addLog(event.detail, event.kind === 'collapse' ? 'danger' : 'info');
@@ -2111,7 +2185,7 @@ function flushZoneEvents(): void {
 function sampleRun(): void {
   const target = roomOf(targetRoom());
   const t = target.t;
-  if (t - lastSampleT >= 0.5) {
+  if (!isLesson && t - lastSampleT >= 0.5) {
     lastSampleT = t;
     exposureSamples.push({
       t,
@@ -2120,6 +2194,7 @@ function sampleRun(): void {
       fire: roomSummary(target).fire,
     });
   }
+  if (isLesson) return;
   while (radioCursor < RADIO_LINES.length && RADIO_LINES[radioCursor].at <= t) {
     const line = RADIO_LINES[radioCursor];
     radioCursor += 1;
@@ -3795,6 +3870,30 @@ function updateHud(): void {
   document.body.dataset.lessonRole = lessonRole ?? '';
 }
 
+function setupLessonChrome(): void {
+  if (!isLesson) return;
+  document.querySelector<HTMLElement>('.panel-tabs')?.remove();
+  document.querySelector<HTMLElement>('[data-panel="objectives"]')?.remove();
+  document.querySelector<HTMLElement>('[data-panel="residents"]')?.remove();
+  document.querySelector<HTMLElement>('[data-panel="tools"]')?.remove();
+  document.querySelector<HTMLElement>('[data-panel="routes"] h2')?.remove();
+  const oldRouteHint = document.querySelector<HTMLElement>('[data-panel="routes"] .flow-help');
+  if (oldRouteHint) oldRouteHint.hidden = true;
+  const actionButtons = document.querySelector<HTMLElement>('#routes-panel .actions');
+  if (actionButtons) actionButtons.hidden = true;
+  const daily = document.getElementById('daily-link');
+  const single = document.getElementById('single-link');
+  if (daily) daily.hidden = true;
+  if (single) single.hidden = true;
+  document.querySelectorAll<HTMLElement>('#routes-panel .scene-link a').forEach((link) => {
+    if (link.getAttribute('href') !== './') link.hidden = true;
+  });
+  const hint = document.getElementById('hint');
+  if (hint) hint.hidden = true;
+  const routePanel = document.querySelector<HTMLElement>('[data-panel="routes"]');
+  if (routePanel) routePanel.hidden = false;
+}
+
 /** 课前测：任务开始时弹出，答题期间暂停固定步推进。 */
 function startPreQuiz(): void {
   const box = document.getElementById('quiz');
@@ -3837,8 +3936,11 @@ function checkOutcome(): void {
   if (ended) return;
   if (isLesson && lessonRole) {
     if (actor.downed) {
-      end('你被烟和热压倒了', '路线不是免费的：烟层、姿态与空呼管理都会改变结果。');
-      return;
+      lessonFinish(
+        false,
+        lessonRole === 'resident' ? '撤离失败：被烟气压倒' : '搜救失败：空呼或烟热达到极限',
+        '本次流程未完成。复盘会保留已完成步骤与危险操作，重开后可按提示修正。'
+      );
     }
     if (
       lessonRole === 'resident' &&
@@ -4682,14 +4784,17 @@ continueBtn?.addEventListener('click', () => {
   }
 });
 
-addLog(`到场：入口。目标 ${targetRoom()}，楼梯、消防梯、破拆三条路线。`);
-for (const line of BRIEFING) addLog(`【${line.speaker}】${line.text}`);
+if (!isLesson) {
+  addLog(`到场：入口。目标 ${targetRoom()}，楼梯、消防梯、破拆三条路线。`);
+  for (const line of BRIEFING) addLog(`【${line.speaker}】${line.text}`);
+}
 if (mission) addLog(`【任务】${mission.label}：${mission.brief}`, 'info');
-if (audience === 'professional') addLog('前后测使用专业版题库。', 'info');
+if (audience === 'professional' && !isLesson) addLog('前后测使用专业版题库。', 'info');
 renderZones();
 recalcRoutes();
 syncResidents();
 refreshTools();
+setupLessonChrome();
 updateHud();
 // 开局落在第一个门洞内侧，避免从入口另一侧横穿整间房。
 if (stage3d) {

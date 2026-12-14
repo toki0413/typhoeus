@@ -20,7 +20,8 @@ export interface LessonDialogApi {
   openAlarm: (
     role: 'resident' | 'firefighter',
     onSubmit: (checked: string[]) => void,
-    onCancel?: () => void
+    onCancel?: () => void,
+    checkedIds?: readonly string[]
   ) => void;
   close: () => void;
   isOpen: () => boolean;
@@ -139,7 +140,8 @@ export function createLessonDialog(root: HTMLElement): LessonDialogApi {
   function openAlarm(
     role: 'resident' | 'firefighter',
     onSubmit: (checked: string[]) => void,
-    onCancel?: () => void
+    onCancel?: () => void,
+    checkedIds: readonly string[] = []
   ): void {
     const items: AlarmItem[] =
       role === 'resident'
@@ -185,6 +187,7 @@ export function createLessonDialog(root: HTMLElement): LessonDialogApi {
       input.type = 'checkbox';
       input.name = 'lesson-report';
       input.value = item.id;
+      input.checked = checkedIds.includes(item.id);
       const text = el('span', '');
       text.append(el('b', '', item.label), el('small', '', item.hint));
       label.append(input, text);

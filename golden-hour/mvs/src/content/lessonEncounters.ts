@@ -132,11 +132,10 @@ const AIR_RETURN: LessonEncounter = {
     },
     {
       id: 'continue-search',
-      label: '还能坚持，继续搜索',
-      hint: '继续深入会挤占返程余量。',
+      label: '继续搜索',
+      hint: '继续深入会挤占返程余量；本次选择只记录，不额外扣分。',
       exposure: 0.04,
       proceed: false,
-      hazard: true,
     },
   ],
 };
