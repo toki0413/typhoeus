@@ -55,8 +55,11 @@ export function createShell(root: HTMLElement, options: ShellOptions): ShellApi 
         <div><b>02</b><span>判断门温、烟气与顺序</span></div>
         <div><b>03</b><span>承担后果，再看证据</span></div>
       </div>
+      <div class="actions">
+        <a class="primary" data-course-entry href="./course.html">进入训练课程 · 8 单元地图</a>
+      </div>
       <div class="actions lesson-entry-actions">
-        <a class="primary lesson-entry" data-lesson-entry="resident" href="./building.html?lesson=resident">
+        <a class="lesson-entry" data-lesson-entry="resident" href="./building.html?lesson=resident">
           <b>居民线 · 201 被困</b>
           <small>报警 → 判断楼梯浓烟 → 低姿撤离或关门待援</small>
         </a>
@@ -68,7 +71,7 @@ export function createShell(root: HTMLElement, options: ShellOptions): ShellApi 
       <div class="actions">
         <button class="shell-text-link" data-action="start">进入旧版综合训练</button>
       </div>
-      <p class="hint">双身份教学约 5–8 分钟 · 任务完成与动作掌握分开记录 · Esc 暂停</p>
+      <p class="hint">课程首轮开放居民报警与消防报告侦察 · 任务完成与动作掌握分开记录 · Esc 暂停</p>
       <p class="notice" data-notice hidden></p>
       <p class="stats" data-stats></p>
       <div class="title-art" aria-hidden="true">

@@ -1583,7 +1583,8 @@ function lessonFinish(completed = true, failureTitle?: string, failureBody?: str
   }
   const otherRole = lessonRole === 'resident' ? 'firefighter' : 'resident';
   links.innerHTML = `<a class="lesson-outcome-link primary" href="./building.html?lesson=${otherRole}${otherRole === 'firefighter' ? '&amp;audience=professional' : ''}">切换到${otherRole === 'resident' ? '居民线' : '消防线'}</a>
-    <a class="lesson-outcome-link" href="./">返回课程首页</a>`;
+    <a class="lesson-outcome-link" href="./course.html">返回课程地图</a>
+    <a class="lesson-outcome-link" href="./">训练首页</a>`;
   out.outcome.classList.add('show');
   updateHud();
   const reset = document.getElementById('outcome-reset') as HTMLButtonElement | null;

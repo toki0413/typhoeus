@@ -41,8 +41,11 @@ async function scan(path, label) {
   await page.emulateMediaFeatures([
     { name: 'prefers-reduced-motion', value: 'reduce' },
   ]);
+  const selector = path.startsWith('course')
+    ? '[data-start-unit]'
+    : path.includes('drills') ? '#drill-actions button' : '#routes button';
   const transition = await page.$eval(
-    path.includes('drills') ? '#drill-actions button' : '#routes button',
+    selector,
     (element) => getComputedStyle(element).transitionDuration
   );
   const seconds = transition.endsWith('ms')
@@ -55,6 +58,7 @@ async function scan(path, label) {
 
 try {
   await scan('building.html?zones=multi', 'building');
+  await scan('course.html', 'course');
   await scan('drills.html', 'drills');
   check('无页面级异常', errors.length === 0, errors.join(' | '));
 } catch (error) {

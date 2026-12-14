@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#0a0c0f" />
+    <link rel="icon" href="data:," />
+    <title>黄金时间 · 训练课程</title>
+    <link rel="stylesheet" href="/src/course.css" />
+  </head>
+  <body>
+    <a class="skip-link" href="#main">跳到课程内容</a>
+    <div class="wrap">
+      <header class="topbar">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">GH</span>
+          <div><b>黄金时间 · 训练课程</b><small>LEARN · DECIDE · PRACTICE · REVIEW</small></div>
+        </div>
+        <nav class="top-links" aria-label="主导航">
+          <a class="portal-link" href="./">返回训练首页</a>
+          <a href="./building.html?lesson=resident">居民演练</a>
+          <a href="./building.html?lesson=firefighter&amp;audience=professional">消防演练</a>
+        </nav>
+      </header>
+      <main id="main" tabindex="-1">
+        <section id="course-map" aria-labelledby="map-title">
+          <div class="eyebrow">TRAINING PATH</div>
+          <h1 id="map-title">先学会判断，再进入现场</h1>
+          <p class="lede">每个单元用一个真实情景串起知识讲解、操作清单和随堂测。完成记录保存在本机；首次通过且无错误可获得“掌握”标记。</p>
+          <div class="course-summary" id="course-summary" aria-live="polite"></div>
+          <p class="notice">当前开放：居民「正确报警」与消防「到场报告与初步侦察」。其余单元将在后续课程中开放；3D 综合演练保留原有完整流程。</p>
+          <div id="tracks"></div>
+          <p class="footer-note">模拟教学，不替代专业培训/认证。内容待消防专家复核，当前仅作模拟教学使用。</p>
+        </section>
+
+        <section id="course-training" class="hidden" aria-labelledby="unit-title">
+          <a class="back-link" href="#" id="back-to-map">← 返回课程地图</a>
+          <div class="training-head">
+            <div>
+              <div class="eyebrow" id="unit-kicker"></div>
+              <h1 id="unit-title"></h1>
+            </div>
+            <div class="step-count" id="step-count"></div>
+          </div>
+          <div class="progress-track" role="progressbar" aria-label="单元进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="step-progress">
+            <div class="progress-bar" id="progress-bar" style="width:0%"></div>
+          </div>
+          <div class="lesson-card" style="margin-top:18px">
+            <div id="step-content"></div>
+            <div id="feedback" class="feedback hidden" role="status" aria-live="polite"></div>
+            <div class="actions" id="step-actions"></div>
+          </div>
+        </section>
+      </main>
+    </div>
+    <script type="module" src="/src/courseMain.ts"></script>
+  </body>
+</html>
