@@ -10,6 +10,7 @@ import { roomAt } from '../sim/spatial/floorLayout';
 import { smokeBand } from './smokeField';
 import { createStairShaft, SHAFT_LEVEL_H } from './stairShaft';
 import { walkCycleRate } from '../app/movementFeel';
+import { boneDirectionQuaternion, leadGripTarget, leadReachPoint, leadRopeSag, leadSideForLateral, ropeCurvePoints, solveTwoBoneIK } from './armIK';
 
 /**
  * 建筑页的第三人称 3D 视图：整层房间一次性建成实景，当前房间叠加火、烟、
@@ -132,6 +133,12 @@ export interface ThirdPersonDebug {
   /** 场景动作调试状态。 */
   spraying: boolean;
   rescueProgress: number;
+  /** 牵引 IK 端点（调试用）。 */
+  leadRig?: {
+    ropes: boolean[];
+    firefighter: Record<string, { shoulder: number[]; hand: number[] }>;
+    residents: Array<{ root: number[]; leftHand: number[]; rightHand: number[] }>;
+  };
 }
 
 export interface ThirdPersonStage {
@@ -898,7 +905,41 @@ export function createThirdPersonStage(
   });
 
   // —— 场景内救援：已带离居民跟随/背负，不占普通居民标记槽位 ——
-  const makeEscortVisual = (): { root: THREE.Group; body: THREE.Mesh; head: THREE.Mesh } => {
+  interface EscortArm {
+    shoulder: THREE.Group;
+    elbow: THREE.Group;
+    hand: THREE.Mesh;
+    restShoulderQ: THREE.Quaternion;
+    restElbowQ: THREE.Quaternion;
+  }
+  interface EscortVisual {
+    root: THREE.Group;
+    body: THREE.Mesh;
+    head: THREE.Mesh;
+    arms: { left: EscortArm; right: EscortArm };
+  }
+  const makeEscortArm = (side: -1 | 1, coat: THREE.Material, skin: THREE.Material): EscortArm => {
+    const shoulder = new THREE.Group();
+    shoulder.position.set(side * 0.27, 1.06, 0);
+    const upper = new THREE.Mesh(new THREE.CapsuleGeometry(0.055, 0.28, 4, 8), coat);
+    upper.position.y = -0.17;
+    shoulder.add(upper);
+    const elbow = new THREE.Group();
+    elbow.position.y = -0.34;
+    const lower = new THREE.Mesh(new THREE.CapsuleGeometry(0.05, 0.25, 4, 8), skin);
+    lower.position.y = -0.15;
+    elbow.add(lower);
+    const hand = new THREE.Mesh(new THREE.SphereGeometry(0.065, 8, 6), skin);
+    hand.position.y = -0.32;
+    elbow.add(hand);
+    shoulder.add(elbow);
+    return {
+      shoulder, elbow, hand,
+      restShoulderQ: shoulder.quaternion.clone(),
+      restElbowQ: elbow.quaternion.clone(),
+    };
+  };
+  const makeEscortVisual = (): EscortVisual => {
     const root = new THREE.Group();
     const body = new THREE.Mesh(
       new THREE.CapsuleGeometry(0.19, 0.58, 6, 10),
@@ -913,11 +954,28 @@ export function createThirdPersonStage(
     );
     head.position.y = 1.28;
     root.add(head);
+    const coat = new THREE.MeshStandardMaterial({ color: 0x8a674c, roughness: 0.92 });
+    const skin = new THREE.MeshStandardMaterial({ color: 0xc99772, roughness: 0.82 });
+    const arms = {
+      left: makeEscortArm(-1, coat, skin),
+      right: makeEscortArm(1, coat, skin),
+    };
+    root.add(arms.left.shoulder, arms.right.shoulder);
     root.visible = false;
     scene.add(root);
-    return { root, body, head };
+    return { root, body, head, arms };
   };
   const escortVisuals = [makeEscortVisual(), makeEscortVisual(), makeEscortVisual(), makeEscortVisual()];
+  const leadRopes = Array.from({ length: escortVisuals.length }, () => {
+    const rope = new THREE.Mesh(
+      new THREE.BufferGeometry(),
+      new THREE.MeshStandardMaterial({ color: 0xd8c39a, roughness: 0.92 })
+    );
+    rope.visible = false;
+    rope.castShadow = true;
+    scene.add(rope);
+    return rope;
+  });
 
   // —— 教学近距搜索点：地面圆环 + 光柱，完成后变暗绿 ——
   const searchVisuals = new Map<string, THREE.Group>();
@@ -986,6 +1044,15 @@ export function createThirdPersonStage(
   let feetY = 0;
 
   let model: CrewModel | null = null;
+  const firefighterBones: Partial<Record<'left' | 'right', {
+    upper: THREE.Bone;
+    lower: THREE.Bone;
+    hand: THREE.Bone;
+    upperLength: number;
+    lowerLength: number;
+  }>> = {};
+  const firefighterRestArmQ = new Map<THREE.Bone, THREE.Quaternion>();
+  let ropeGeometryAccumulator = 0;
   let role: 'resident' | 'firefighter' = 'firefighter';
   let lessonView = false;
   let configuredRole = '';
@@ -1047,6 +1114,31 @@ export function createThirdPersonStage(
         }
       });
       bodyPivot.add(root);
+      root.updateMatrixWorld(true);
+      for (const side of ['left', 'right'] as const) {
+        const suffix = side === 'left' ? 'L' : 'R';
+        // GLTFLoader 的属性名清理会把 upper_arm.L 改为 upper_armL。
+        const findArmBone = (base: string): THREE.Bone | null => {
+          const object = root.getObjectByName(`${base}.${suffix}`) ?? root.getObjectByName(`${base}${suffix}`);
+          return object instanceof THREE.Bone ? object : null;
+        };
+        const upper = findArmBone('upper_arm');
+        const lower = findArmBone('forearm');
+        const hand = findArmBone('hand');
+        if (upper && lower && hand) {
+          const upperWorld = upper.getWorldPosition(new THREE.Vector3());
+          const lowerWorld = lower.getWorldPosition(new THREE.Vector3());
+          const handWorld = hand.getWorldPosition(new THREE.Vector3());
+          firefighterBones[side] = {
+            upper, lower, hand,
+            upperLength: upperWorld.distanceTo(lowerWorld),
+            lowerLength: lowerWorld.distanceTo(handWorld),
+          };
+          firefighterRestArmQ.set(upper, upper.quaternion.clone());
+          firefighterRestArmQ.set(lower, lower.quaternion.clone());
+          firefighterRestArmQ.set(hand, hand.quaternion.clone());
+        }
+      }
       model = loaded;
       fallback.visible = false;
       // 新模型的材质要重新套用当前的淡出状态。
@@ -1700,6 +1792,8 @@ export function createThirdPersonStage(
 
     const walking = Math.min(1, Math.hypot(input.moving?.x ?? 0, input.moving?.z ?? 0));
     if (model) {
+      // 先恢复绑定姿态，再由动画混合覆盖，最后叠加本帧牵引 IK。
+      for (const [bone, rest] of firefighterRestArmQ) bone.quaternion.copy(rest);
       playClip(walking > 0.04 ? 'Walk' : 'Idle');
       model.mixer.update(dt * (0.55 + walking * 0.75));
     } else {
@@ -1749,7 +1843,106 @@ export function createThirdPersonStage(
     }
 
     updateSceneActionVisuals(input.sceneAction, px, pz, groundY, dt);
+    if (input.lesson && (input.role ?? 'firefighter') === 'firefighter') updateLeadRig(input.sceneAction ?? {
+      spraying: false, agent: 'dryPowder', target: null, residents: [],
+    }, px, pz, groundY, dt);
     updateCamera(px, pz, cameraDt, snap, eye, groundY);
+  }
+
+  const _ikShoulder = new THREE.Vector3();
+  const _ikTarget = new THREE.Vector3();
+  const _ikPole = new THREE.Vector3();
+  const _ikInverse = new THREE.Quaternion();
+  const _ikWorldQ = new THREE.Quaternion();
+
+  function aimBone(bone: THREE.Object3D, worldDirection: THREE.Vector3, axisSign: 1 | -1 = 1): void {
+    bone.parent?.getWorldQuaternion(_ikInverse).invert();
+    // 世界旋转 = 父级世界旋转 × 局部旋转，因此局部 = 父级逆 × 目标世界旋转。
+    _ikWorldQ.copy(_ikInverse).multiply(boneDirectionQuaternion(worldDirection, axisSign));
+    bone.quaternion.copy(_ikWorldQ);
+  }
+
+  function updateLeadRig(
+    action: ThirdPersonSceneAction,
+    px: number,
+    pz: number,
+    groundY: number,
+    dt: number
+  ): void {
+    const followers = action.residents.filter((item) => item.escorted && !item.rescued && !item.dead);
+    ropeGeometryAccumulator -= dt;
+    const rebuildRope = ropeGeometryAccumulator <= 0 || leadRopes.some((rope) => !rope.geometry.boundingSphere);
+    if (rebuildRope) ropeGeometryAccumulator = 0.08;
+    playerRoot.updateMatrixWorld(true);
+    const usedSides = new Set<'left' | 'right'>();
+    for (const [index, rope] of leadRopes.entries()) {
+      const follower = followers[index];
+      const visual = escortVisuals[index];
+      if (!follower || !visual?.root.visible) {
+        rope.visible = false;
+        continue;
+      }
+      // 跟随点常在角色侧后方：按实际横向位置选最近的手；两人同侧时另一只手补上。
+      const dx = visual.root.position.x - playerRoot.position.x;
+      const dz = visual.root.position.z - playerRoot.position.z;
+      const sin = Math.sin(heading);
+      const cos = Math.cos(heading);
+      const lateral = cos * dx - sin * dz;
+      let side = leadSideForLateral(lateral);
+      if (usedSides.has(side)) side = side === 'left' ? 'right' : 'left';
+      usedSides.add(side);
+      const bones = firefighterBones[side];
+      const shoulder = bones?.upper;
+      if (shoulder) shoulder.getWorldPosition(_ikShoulder);
+      else _ikShoulder.set(px + (side === 'left' ? -0.32 : 0.32), groundY + 1.35, pz);
+
+      // 居民先抬靠近救援者一侧的手臂，再让消防员去够这只手。
+      const residentArm = side === 'left' ? visual.arms.right : visual.arms.left;
+      const residentShoulderPos = residentArm.shoulder.getWorldPosition(new THREE.Vector3());
+      const residentHandTarget = leadReachPoint(residentShoulderPos, _ikShoulder, 0.5);
+      const residentSolved = solveTwoBoneIK(
+        residentShoulderPos,
+        residentHandTarget,
+        new THREE.Vector3(side === 'left' ? 1 : -1, 0.2, 0.2),
+        0.34,
+        0.32
+      );
+      aimBone(residentArm.shoulder, residentSolved.upperDirection, -1);
+      residentArm.shoulder.updateMatrixWorld(true);
+      aimBone(residentArm.elbow, residentSolved.lowerDirection, -1);
+      residentArm.elbow.updateMatrixWorld(true);
+      const residentHand = residentArm.hand;
+      residentHand.getWorldPosition(_ikTarget);
+
+      _ikPole.set(side === 'left' ? -1 : 1, 0.25, 0.35).applyQuaternion(playerRoot.quaternion);
+      const gripTarget = leadGripTarget(_ikShoulder, _ikTarget, 0.24);
+      const solved = solveTwoBoneIK(
+        _ikShoulder,
+        gripTarget,
+        _ikPole,
+        bones?.upperLength ?? 0.34,
+        bones?.lowerLength ?? 0.32
+      );
+      if (bones) {
+        aimBone(bones.upper, solved.upperDirection);
+        bones.upper.updateMatrixWorld(true);
+        aimBone(bones.lower, solved.lowerDirection);
+        const handRest = firefighterRestArmQ.get(bones.hand);
+        if (handRest) bones.hand.quaternion.copy(handRest);
+        bones.hand.updateMatrixWorld(true);
+      }
+
+      const start = bones?.hand.getWorldPosition(new THREE.Vector3()) ??
+        new THREE.Vector3(px + (side === 'left' ? -0.34 : 0.34), groundY + 1.05, pz);
+      const distance = start.distanceTo(_ikTarget);
+      const sag = leadRopeSag(distance);
+      const curve = new THREE.CatmullRomCurve3(ropeCurvePoints(start, _ikTarget, sag, 10));
+      if (rebuildRope || !rope.geometry.boundingSphere) {
+        rope.geometry.dispose();
+        rope.geometry = new THREE.TubeGeometry(curve, 12, 0.016, 5, false);
+      }
+      rope.visible = true;
+    }
   }
 
   function updateSceneActionVisuals(
@@ -1761,10 +1954,18 @@ export function createThirdPersonStage(
   ): void {
     if (!action) {
       for (const visual of escortVisuals) visual.root.visible = false;
+      for (const rope of leadRopes) rope.visible = false;
       sprayRoot.visible = false;
       return;
     }
-    for (const visual of escortVisuals) visual.root.visible = false;
+    for (const visual of escortVisuals) {
+      visual.root.visible = false;
+      for (const arm of [visual.arms.left, visual.arms.right]) {
+        arm.shoulder.quaternion.copy(arm.restShoulderQ);
+        arm.elbow.quaternion.copy(arm.restElbowQ);
+      }
+    }
+    for (const rope of leadRopes) rope.visible = false;
     const followers = action.residents.filter((item) => item.escorted && !item.rescued && !item.dead);
     followers.slice(0, escortVisuals.length).forEach((follower, index) => {
       const visual = escortVisuals[index];
@@ -1881,6 +2082,22 @@ export function createThirdPersonStage(
       center: { x: roomCenter.x, z: roomCenter.z },
       spraying: sprayVisualAmount > 0.5,
       rescueProgress: 0,
+      leadRig: {
+        ropes: leadRopes.map((rope) => rope.visible),
+        firefighter: Object.fromEntries((['left', 'right'] as const).flatMap((side) => {
+          const bones = firefighterBones[side];
+          if (!bones) return [];
+          return [[side, {
+            shoulder: bones.upper.getWorldPosition(new THREE.Vector3()).toArray(),
+            hand: bones.hand.getWorldPosition(new THREE.Vector3()).toArray(),
+          }]];
+        })),
+        residents: escortVisuals.map((visual) => ({
+          root: visual.root.getWorldPosition(new THREE.Vector3()).toArray(),
+          leftHand: visual.arms.left.hand.getWorldPosition(new THREE.Vector3()).toArray(),
+          rightHand: visual.arms.right.hand.getWorldPosition(new THREE.Vector3()).toArray(),
+        })),
+      },
     };
   }
 
