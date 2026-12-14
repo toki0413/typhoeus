@@ -7,12 +7,14 @@ import {
 import {
   advanceCourseRun,
   answerQuiz,
+  applySimulationResult,
   chooseScenario,
   completeUnitProgress,
   courseScore,
   createCourseRun,
   emptyCourseProgress,
   loadCourseProgress,
+  restoreCourseRunScoring,
   saveCourseProgress,
   submitCurrentStep,
   toggleChecklistItem,
@@ -30,6 +32,7 @@ function safeStorage(): StorageLike | null {
 }
 
 const storage = safeStorage();
+const COURSE_RUN_SNAPSHOT_KEY = 'golden-hour.course.run-snapshot.v1';
 applySettings(document, loadSettings(storage, window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false));
 let progress: CourseProgress = loadCourseProgress(storage);
 let activeUnit: CourseUnit | null = null;
@@ -112,9 +115,18 @@ function renderMap(): void {
   history.replaceState(null, '', location.pathname);
 }
 
-function startUnit(id: string, focus = true): void {
+function clearRunSnapshot(): void {
+  try {
+    window.sessionStorage.removeItem(COURSE_RUN_SNAPSHOT_KEY);
+  } catch {
+    // 会话存储不可用时不影响课程主体。
+  }
+}
+
+function startUnit(id: string, focus = true): CourseRun | null {
   const unit = getCourseUnit(id);
-  if (!unit?.available) return;
+  if (!unit?.available) return null;
+  clearRunSnapshot();
   activeUnit = unit;
   run = createCourseRun(id);
   mapView.classList.add('hidden');
@@ -123,6 +135,7 @@ function startUnit(id: string, focus = true): void {
   document.getElementById('unit-title')!.textContent = unit.title;
   history.replaceState(null, '', `./course.html?unit=${encodeURIComponent(id)}`);
   renderStep(focus);
+  return run;
 }
 
 function stepHeadingId(): string {
@@ -224,6 +237,14 @@ function renderStep(focusHeading = false): void {
         </label>`).join('')}
       </div>
     </div>`;
+  } else if (step.kind === 'simulation') {
+    stepContent.innerHTML = `<div class="lesson-body">
+      <div class="step-label">场景实训 · ${run.stepIndex + 1}</div>
+      <h2 id="${stepHeadingId()}" tabindex="-1">${escapeHtml(step.title)}</h2>
+      <p>${escapeHtml(step.prompt)}</p>
+      ${run.simulationCompleted ? `<p class="explanation"><b>实训已完成：</b>得分 ${run.simulationScore ?? 0} · ${run.simulationMastered ? '动作规范' : '仍有需要修正的动作'}。点击“下一步”进入复盘测验。</p>` : ''}
+      <p><a class="primary" href="${step.href}" style="display:inline-flex;min-height:44px;align-items:center;padding:10px 16px;border-radius:10px;background:var(--accent);color:#17120a;font-weight:700">${escapeHtml(step.actionLabel)} →</a></p>
+    </div>`;
   } else {
     stepContent.innerHTML = `<div class="lesson-body">
       <div class="step-label">随堂测 · ${run.stepIndex + 1}</div>
@@ -244,6 +265,10 @@ function renderStep(focusHeading = false): void {
   const nextLabel = last ? '完成并保存' : '下一步';
   if (run.passed) {
     actions.innerHTML = `<button type="button" class="primary" data-action="next">${nextLabel} →</button>`;
+  } else if (step.kind === 'simulation') {
+    actions.innerHTML = run.simulationCompleted
+      ? `<button type="button" class="primary" data-action="submit">确认实训结果 →</button>`
+      : `<button type="button" class="secondary" data-action="submit">我已完成撤离，检查实训结果</button>`;
   } else if (step.kind === 'brief') {
     actions.innerHTML = `<button type="button" class="primary" data-action="submit">我已了解，继续 →</button>`;
   } else {
@@ -259,6 +284,16 @@ function renderStep(focusHeading = false): void {
 tracksRoot.addEventListener('click', (event) => {
   const button = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-start-unit]');
   if (button?.dataset.startUnit) startUnit(button.dataset.startUnit);
+});
+
+trainingView.addEventListener('click', (event) => {
+  const simulationLink = (event.target as HTMLElement).closest<HTMLAnchorElement>('a[href*="building.html"]');
+  if (!simulationLink || !run) return;
+  try {
+    window.sessionStorage.setItem(COURSE_RUN_SNAPSHOT_KEY, JSON.stringify(run));
+  } catch {
+    // 无法保存时仍可进入场景，只是本次回跳不能恢复离页前的失误。
+  }
 });
 
 stepContent.addEventListener('click', (event) => {
@@ -315,9 +350,73 @@ actions.addEventListener('click', (event) => {
 
 backLink.addEventListener('click', (event) => {
   event.preventDefault();
+  clearRunSnapshot();
   renderMap();
 });
 
-const initialUnit = new URLSearchParams(location.search).get('unit');
-if (initialUnit && getCourseUnit(initialUnit)?.available) startUnit(initialUnit);
-else renderMap();
+function readRunSnapshot(unit: CourseUnit): Partial<CourseRun> | null {
+  try {
+    const raw = window.sessionStorage.getItem(COURSE_RUN_SNAPSHOT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<CourseRun>;
+    return parsed.unitId === unit.id ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function readSimulationResult(unit: CourseUnit): void {
+  const raw = sessionStorage.getItem('golden-hour.course.simulation-result');
+  if (!raw) return;
+  try {
+    const result = JSON.parse(raw) as {
+      unitId?: string;
+      completed?: boolean;
+      mastered?: boolean;
+      score?: number;
+      observed?: boolean;
+      lowStanceRatio?: number;
+      uprightSeconds?: number;
+      reasons?: string[];
+    };
+    if (result.unitId !== unit.id || !result.completed) return;
+    if (run) {
+      run = applySimulationResult(run, {
+        completed: true,
+        mastered: Boolean(result.mastered),
+        score: Number(result.score) || 0,
+      });
+      run.feedback = [
+        result.observed === false ? '未先观察烟量。' : '已完成烟量观察。',
+        `低姿通过 ${Math.round((result.lowStanceRatio ?? 0) * 100)}%，直立穿烟 ${(result.uprightSeconds ?? 0).toFixed(1)} 秒。`,
+        ...(result.reasons ?? []),
+      ].join(' ');
+      run.passed = true;
+    }
+    sessionStorage.removeItem('golden-hour.course.simulation-result');
+  } catch {
+    sessionStorage.removeItem('golden-hour.course.simulation-result');
+  }
+}
+
+const initialParams = new URLSearchParams(location.search);
+const initialUnit = initialParams.get('unit');
+if (initialUnit && getCourseUnit(initialUnit)?.available) {
+  const unit = getCourseUnit(initialUnit)!;
+  const returningSimulation = initialParams.get('simulation') === 'complete';
+  // startUnit 会清空旧快照；先取出本次实训前的理论失误记录。
+  const savedRun = returningSimulation ? readRunSnapshot(unit) : null;
+  const startedRun = startUnit(initialUnit, false);
+  if (returningSimulation && startedRun) {
+    const simulationIndex = unit.steps.findIndex((step) => step.kind === 'simulation');
+    if (simulationIndex >= 0) {
+      run = restoreCourseRunScoring(
+        { ...startedRun, stepIndex: simulationIndex },
+        savedRun
+      );
+    }
+    readSimulationResult(unit);
+    clearRunSnapshot();
+    renderStep(true);
+  }
+} else renderMap();

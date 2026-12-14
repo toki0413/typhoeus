@@ -7,9 +7,12 @@ import {
 import {
   advanceCourseRun,
   answerQuiz,
+  applySimulationResult,
   chooseScenario,
   completeUnitProgress,
+  courseScore,
   createCourseRun,
+  restoreCourseRunScoring,
   emptyCourseProgress,
   loadCourseProgress,
   saveCourseProgress,
@@ -57,18 +60,24 @@ function answerAllCorrect(unit: CourseUnit, run: CourseRun): CourseRun {
 }
 
 describe('课程地图与训练内容', () => {
-  it('两条身份线各 4 单元，本轮各开放 1 个完整单元', () => {
+  it('两条身份线各 4 单元，居民第二单元含 3D 实训并已开放', () => {
     expect(COURSE_UNITS).toHaveLength(8);
     expect(COURSE_UNITS.filter((unit) => unit.track === 'resident')).toHaveLength(4);
     expect(COURSE_UNITS.filter((unit) => unit.track === 'firefighter')).toHaveLength(4);
     const available = COURSE_UNITS.filter((unit) => unit.available);
-    expect(available.map((unit) => unit.id)).toEqual(['resident-alarm', 'fire-report']);
+    expect(available.map((unit) => unit.id)).toEqual(['resident-alarm', 'resident-smoke', 'fire-report']);
+    const smoke = getCourseUnit('resident-smoke')!;
+    expect(smoke.steps.filter((step) => step.kind === 'simulation')).toHaveLength(1);
+    expect(smoke.simulationHref).toContain('unit=resident-smoke');
   });
 
-  it('两个开放单元都有讲解、决策、信息清单和至少 2 道测验题', () => {
+  it('开放单元都有讲解、决策、信息清单和至少 2 道测验题', () => {
     for (const unit of COURSE_UNITS.filter((item) => item.available)) {
       expect(unit.steps[0].kind).toBe('brief');
-      expect(unit.steps.filter((step) => step.kind === 'scenario')).toHaveLength(2);
+      expect(unit.steps.filter((step) => step.kind === 'scenario').length).toBeGreaterThanOrEqual(1);
+      if (unit.id !== 'resident-smoke') {
+        expect(unit.steps.filter((step) => step.kind === 'scenario')).toHaveLength(2);
+      }
       expect(unit.steps.some((step) => step.kind === 'checklist')).toBe(true);
       const quiz = quizStep(unit);
       expect(quiz.questions.length).toBeGreaterThanOrEqual(2);
@@ -141,6 +150,59 @@ describe('训练状态机', () => {
     expect(run.completed).toBe(false);
     const finished = advanceCourseRun(unit, run);
     expect(finished.completed).toBe(true);
+  });
+});
+
+describe('3D 实训成绩', () => {
+  it('未完成撤离时不能通过实训步骤', () => {
+    const unit = getCourseUnit('resident-smoke')!;
+    const index = unit.steps.findIndex((step) => step.kind === 'simulation');
+    let run = { ...createCourseRun(unit.id), stepIndex: index };
+    run = submitCurrentStep(unit, run);
+    expect(run.passed).toBe(false);
+    expect(advanceCourseRun(unit, run).stepIndex).toBe(index);
+  });
+
+  it('离开课程进入 3D 后恢复此前失误，不把补正误记为一次通过', () => {
+    const unit = getCourseUnit('resident-smoke')!;
+    const index = unit.steps.findIndex((step) => step.kind === 'simulation');
+    let before = { ...createCourseRun(unit.id), stepIndex: index, mistakes: 1, firstPassPerfect: false };
+    before = applySimulationResult(before, { completed: true, mastered: false, score: 70 });
+    const resumed = restoreCourseRunScoring(createCourseRun(unit.id), before);
+    expect(resumed.mistakes).toBe(1);
+    expect(resumed.firstPassPerfect).toBe(false);
+    expect(resumed.simulationScore).toBe(70);
+    expect(resumed.simulationMastered).toBe(false);
+  });
+
+  it('确认实训步骤时保留现场观察、低姿比例和修正原因', () => {
+    const unit = getCourseUnit('resident-smoke')!;
+    const index = unit.steps.findIndex((step) => step.kind === 'simulation');
+    let run = { ...createCourseRun(unit.id), stepIndex: index };
+    run = applySimulationResult(run, { completed: true, mastered: false, score: 72 });
+    run.feedback = '低姿通过 62%，直立穿烟 3.2 秒。烟区低姿通过比例不足 85%。';
+    run.passed = true;
+    run = submitCurrentStep(unit, run);
+    expect(run.passed).toBe(true);
+    expect(run.feedback).toContain('62%');
+    expect(run.feedback).toContain('不足 85%');
+  });
+
+  it('实训成绩与理论成绩各占一半，实训不规范会阻止掌握', () => {
+    const unit = getCourseUnit('resident-smoke')!;
+    let run = createCourseRun(unit.id);
+    run = applySimulationResult(run, { completed: true, mastered: false, score: 60 });
+    expect(run.simulationCompleted).toBe(true);
+    expect(run.firstPassPerfect).toBe(false);
+    expect(courseScore(run)).toBe(80);
+    let progress = completeUnitProgress(emptyCourseProgress(), unit, { ...run, completed: true }, 1);
+    expect(progress.units[unit.id].mastered).toBe(false);
+
+    const perfect = applySimulationResult(createCourseRun(unit.id), {
+      completed: true, mastered: true, score: 100,
+    });
+    progress = completeUnitProgress(emptyCourseProgress(), unit, { ...perfect, completed: true }, 2);
+    expect(progress.units[unit.id].mastered).toBe(true);
   });
 });
 

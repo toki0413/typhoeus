@@ -1498,6 +1498,29 @@
         #scene-spray { bottom: calc(42vh + 18px); right: 14px; }
         #scene-tool { bottom: calc(42vh + 94px); right: 18px; }
       }
+      #smoke-training-hud {
+        position: fixed; left: 16px; top: 176px; z-index: 7; width: min(360px, calc(100vw - 32px));
+        padding: 14px 16px; border: 1px solid rgba(229,181,103,.45); border-radius: 14px;
+        background: rgba(13,17,22,.93); box-shadow: 0 14px 36px rgba(0,0,0,.4);
+      }
+      #smoke-training-hud[hidden] { display: none; }
+      .smoke-training-head { display: flex; justify-content: space-between; gap: 12px; color: var(--accent); font-size: 13px; }
+      .smoke-training-head span { color: var(--muted); font: 11px/1.5 var(--mono); }
+      #smoke-training-guide { margin: 8px 0 10px; color: #d2d6da; font-size: 12px; line-height: 1.6; }
+      .smoke-training-stats { display: flex; flex-wrap: wrap; gap: 5px 14px; color: var(--muted); font: 11px/1.5 var(--mono); }
+      #smoke-observe { margin-top: 10px; min-height: 38px; padding: 6px 12px; border: 1px solid rgba(229,181,103,.55); border-radius: 8px; background: rgba(229,181,103,.1); color: var(--accent); cursor: pointer; }
+      #smoke-observe kbd { font: 10px/1 var(--mono); }
+      .smoke-training-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+      #smoke-route { margin-top: 10px; min-height: 38px; padding: 6px 12px; border-radius: 8px; background: transparent; color: #c8d0d7; font-size: 12px; }
+      body.smoke-training #log { top: auto; bottom: 18px; }
+      @media (max-width: 900px) {
+        #smoke-training-hud { top: 148px; left: 12px; width: min(330px, calc(100vw - 24px)); }
+      }
+      @media (max-width: 640px) {
+        #smoke-training-hud { top: 126px; padding: 10px 12px; }
+        .smoke-training-head { font-size: 12px; }
+        #smoke-training-guide { font-size: 11px; }
+      }
       #scene-fade {
         position: fixed;
         inset: 0;
@@ -1522,6 +1545,7 @@
 
       /* 双身份教学：能力清单、分步动作、报告与现场决策弹窗。 */
       .lesson-competencies { display: grid; gap: 5px; margin: 8px 0; }
+      body.lesson-mode .lesson-competencies[hidden] { display: none; }
       .lesson-comp {
         display: flex; justify-content: space-between; gap: 8px;
         padding: 5px 8px; border: 1px solid var(--line); border-radius: 7px;
@@ -1823,8 +1847,8 @@
         <p id="mission-brief" class="mission-brief">--</p>
         <p id="threat-line" class="threat-line">风向会改变烟路。</p>
       </div>
-      <div id="lesson-competencies" class="lesson-competencies" hidden aria-label="动作掌握清单"></div>
-      <div class="telemetry" aria-label="现场读数">
+      <div id="lesson-competencies" class="lesson-competencies" role="group" hidden aria-label="动作掌握清单"></div>
+      <div class="telemetry" role="group" aria-label="现场读数">
         <div><span>体力</span><b id="hud-stamina">--</b></div>
         <div><span>烟气</span><b id="hud-exposure">--</b></div>
         <div><span>空呼</span><b id="hud-air">--</b></div>
@@ -1864,6 +1888,23 @@
       </div>
       <div class="scene-link"><a href="./">教学关</a> · <a href="./room.html">单房间原型</a> · <a href="./drills.html">演练</a> · <a id="daily-link" href="?daily=1">每日挑战</a> · <a id="single-link" href="?zones=single">单区域模式</a></div>
     </aside>
+
+    <section id="smoke-training-hud" hidden aria-label="浓烟训练进度">
+      <div class="smoke-training-head">
+        <b>浓烟判断与低姿撤离</b>
+        <span id="smoke-training-checkpoint">走廊观察点</span>
+      </div>
+      <p id="smoke-training-guide">先观察楼梯口烟量，再按 C 切换低姿，穿过走廊和楼梯间到一层。</p>
+      <div class="smoke-training-stats">
+        <span id="smoke-training-observed">烟量未观察</span>
+        <span id="smoke-training-stance">姿态：站姿</span>
+        <span id="smoke-training-ratio">低姿 0%</span>
+      </div>
+      <div class="smoke-training-actions">
+        <button id="smoke-observe" type="button">观察烟量 <kbd>Q</kbd></button>
+        <button id="smoke-route" type="button">前往楼梯口</button>
+      </div>
+    </section>
 
     <section class="panel" id="log" aria-live="polite"></section>
 

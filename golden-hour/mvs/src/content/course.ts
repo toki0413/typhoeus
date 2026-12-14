@@ -41,6 +41,14 @@ export type CourseStep =
       kind: 'quiz';
       title: string;
       questions: QuizQuestion[];
+    }
+  | {
+      kind: 'simulation';
+      title: string;
+      prompt: string;
+      href: string;
+      actionLabel: string;
+      resultUnitId: string;
     };
 
 export interface CourseUnit {
@@ -326,6 +334,110 @@ const FIRE_REPORT: CourseUnit = {
   ],
 };
 
+const RESIDENT_SMOKE: CourseUnit = {
+  id: 'resident-smoke',
+  track: 'resident',
+  order: 2,
+  title: '浓烟判断与低姿撤离',
+  subtitle: '居民线 · 第 2 单元',
+  durationMinutes: 8,
+  summary: '先观察走廊烟量，再在真实 3D 场景中保持低姿，穿过楼梯间撤到一层。',
+  outcomes: ['判断烟量与退路', '低姿穿过冒烟区域', '安全到达一层出口'],
+  available: true,
+  simulationHref: './building.html?lesson=resident&unit=resident-smoke',
+  simulationLabel: '进入 3D 低姿撤离实训',
+  steps: [
+    {
+      kind: 'brief',
+      title: '烟在上方，先判断再移动',
+      body: '穿过浓烟时，头部高度决定你接触多少烟气。先观察烟量、确认楼梯方向，再切换低姿或匍匐；不要等到头晕才蹲下。',
+      keyPoints: [
+        '低姿不是蹲下停住：压低身体后沿墙或扶手快速、稳定地移动。',
+        '湿毛巾只能短时减少部分刺激，不能替代低姿、避烟和尽快撤离。',
+        '如果浓烟已经封死退路，不要硬冲；退回相对安全的房间关门待援。',
+      ],
+    },
+    {
+      kind: 'scenario',
+      title: '楼梯口烟量较浓，怎么通过？',
+      prompt: '你看到走廊上部烟气明显，但仍能看见楼梯口，身后退路尚未被切断。此时最合适的判断是什么？',
+      choices: [
+        {
+          id: 'observe-low',
+          label: '先确认烟量和出口，切换低姿，缩短在烟中的停留',
+          hint: '保持方向感，不直立猛冲。',
+          correct: true,
+          feedback: '正确。先观察再压低身体，并尽快通过；如果继续恶化，应放弃穿越并退回待援。',
+        },
+        {
+          id: 'upright-run',
+          label: '屏住呼吸直立冲过去',
+          hint: '头胸仍处于高烟区域，屏气不能阻止烟气吸入。',
+          correct: false,
+          feedback: '直立快跑会让头胸长时间处在浓烟中，也可能因慌乱错过楼梯或摔倒。应低姿并控制移动。',
+        },
+        {
+          id: 'open-windows',
+          label: '先打开沿途所有门窗散烟',
+          hint: '随意通风可能改变气流并引入更多烟气。',
+          correct: false,
+          feedback: '不要沿途随意开门窗。通风会改变烟气流动，尤其在起火区域附近可能让烟势迅速变化。',
+        },
+      ],
+    },
+    {
+      kind: 'checklist',
+      title: '进入烟区前的检查',
+      prompt: '请选出低姿撤离前后应做的正确动作。',
+      options: [
+        { id: 'observe', label: '观察烟量、能见度和楼梯方向' },
+        { id: 'stance', label: '按 C 切到低姿；烟更浓时使用匍匐' },
+        { id: 'move', label: '沿墙或扶手稳定移动，减少停留' },
+        { id: 'retreat', label: '退路被浓烟封死时退回房间关门待援' },
+        { id: 'elevator', label: '等待并乘坐电梯下楼' },
+        { id: 'belongings', label: '返回房间取贵重物品' },
+      ],
+      requiredIds: ['observe', 'stance', 'move', 'retreat'],
+      explanation: '撤离判断不是“无论如何都冲出去”。观察、低姿和路线意识要一起使用；电梯与返回取物都会增加被困风险。',
+    },
+    {
+      kind: 'simulation',
+      title: '3D 实训：穿过走廊与楼梯间',
+      prompt: '进入场景后先按 Q 或点击“观察烟量”，再按 C 切换低姿，从二层走廊进入楼梯间并下到一层入口。系统会记录真实移动中的姿态，而不是只看剧情选项。',
+      href: './building.html?lesson=resident&unit=resident-smoke',
+      actionLabel: '进入 3D 低姿撤离实训',
+      resultUnitId: 'resident-smoke',
+    },
+    {
+      kind: 'quiz',
+      title: '复盘测验：为什么这样撤离',
+      questions: [
+        {
+          id: 'smoke-q1',
+          prompt: '穿过有烟走廊时，为什么低姿更有帮助？',
+          options: ['地面完全没有烟', '较低位置通常烟气较少、能见度相对更好', '低姿可以提高移动速度', '低姿能完全过滤有毒气体'],
+          answerIndex: 1,
+          explanation: '热烟常聚集在上层，贴近地面能减少头胸接触烟气，但地面并非绝对安全，仍要尽快撤离并观察退路。',
+        },
+        {
+          id: 'smoke-q2',
+          prompt: '走到楼梯口发现浓烟已经完全封住下行路线，较合适的做法是？',
+          options: ['屏住呼吸继续向下冲', '乘坐电梯', '退回相对安全的房间，关门隔烟并发出求救信号', '打开起火房间的门查看'],
+          answerIndex: 2,
+          explanation: '退路被封死时硬冲可能失去行动能力。应退回安全房间、封堵门缝并明确报告位置，等待救援。',
+        },
+        {
+          id: 'smoke-q3',
+          prompt: '关于湿毛巾，下列理解正确的是？',
+          options: ['可以完全过滤一氧化碳，因此能久留', '能短时减少部分刺激，但不能替代低姿和尽快撤离', '只要捂住口鼻就可以直立穿过浓烟', '必须把全身浸湿才能下楼'],
+          answerIndex: 1,
+          explanation: '湿毛巾不是完整的呼吸防护，不能保证过滤有毒气体。它只能作为短时辅助，核心仍是避烟、低姿和快速安全撤离。',
+        },
+      ],
+    },
+  ],
+};
+
 function lockedUnit(
   id: string,
   track: CourseTrack,
@@ -345,7 +457,7 @@ function lockedUnit(
 
 export const COURSE_UNITS: CourseUnit[] = [
   RESIDENT_ALARM,
-  lockedUnit('resident-smoke', 'resident', 2, '浓烟判断与低姿撤离', '居民线 · 第 2 单元', '判断楼梯口烟量，选择低姿撤离或退回房间。', ['低姿穿越', '路线判断', '不乘电梯']),
+  RESIDENT_SMOKE,
   lockedUnit('resident-shelter', 'resident', 3, '关门待援与窗口求救', '居民线 · 第 3 单元', '封堵门缝、延缓烟气进入，并发出明确求救信号。', ['关门隔烟', '封堵门缝', '窗口求救']),
   lockedUnit('resident-final', 'resident', 4, '综合考核：撤离还是待援', '居民线 · 第 4 单元', '组合报警、烟量、路线中断与待援决策。', ['综合判断', '压力下选择', '完整复盘']),
   FIRE_REPORT,

@@ -99,6 +99,16 @@ import { installDiagnostics } from './app/diagnostics';
 import { createMovementInput } from './app/buildingInput';
 import { createPointerActionInput } from './app/pointerActions';
 import { rescueApproachPoint } from './app/contextInteraction';
+import {
+  createSmokeTrainingRun,
+  formatSmokeObservation,
+  isSmokeTrainingZone,
+  observeSmoke,
+  recordSmokeFrame,
+  smokeTrainingRoomSmoke,
+  smokeTrainingResult,
+  type SmokeTrainingRun,
+} from './app/smokeTraining';
 import { createBuildingAudio } from './audio/buildingAudio';
 import { STANCE_LABEL, nextStance } from './app/stance';
 import { nearestProp, roomProps, type RoomProp } from './app/roomProps';
@@ -210,6 +220,11 @@ if (stage3d) {
       quizOpen,
       fadeLock,
       ended,
+      room: currentRoom,
+      stance: actor.stance,
+      transit: Boolean(transitAction),
+      stairWalk: Boolean(stairWalk),
+      smokeTraining: smokeTrainingMode ? { ...smokeRun, finished: smokeFinished } : null,
       residents: (crowd?.residents ?? []).map((item) => ({
         id: item.id, x: item.x, z: item.z, hidden: item.hidden,
         escorted: item.escorted, rescued: item.rescued, dead: item.dead,
@@ -223,6 +238,9 @@ const lessonParam = params.get('lesson') ?? '';
 const lessonRole: LessonRole | null =
   lessonParam === 'resident' || lessonParam === 'firefighter' ? lessonParam : null;
 const isLesson = lessonRole !== null;
+/** 课程专项实训：只在明确带 unit 参数时启用，不影响原有双身份剧情。 */
+const courseUnit = params.get('unit') ?? '';
+const smokeTrainingMode = isLesson && lessonRole === 'resident' && courseUnit === 'resident-smoke';
 /** ?audience=professional（或 pro）切换专业版题库，默认大众版。 */
 const audienceParam = params.get('audience') ?? '';
 const audience: LearningAudience =
@@ -379,7 +397,9 @@ let roomLabelCache = roomLabels();
 /** 存档键：与最佳记录一样按户型 + 种子 + 模式隔离，只在同模式下恢复。 */
 const SAVE_KEY = saveStorageKey(layout.id, seed, mode);
 
-let currentRoom = isLesson && lessonRole === 'resident' ? 'room-201-F1' : def.startRoom;
+let currentRoom = smokeTrainingMode
+  ? 'corridor-F1'
+  : isLesson && lessonRole === 'resident' ? 'room-201-F1' : def.startRoom;
 /** 进入过任务目标房间后保持为 true，离开回入口时目标不会倒扣。 */
 let visitedTarget = false;
 let routes: Route[] = [];
@@ -472,6 +492,10 @@ let lessonProgress: LessonProgress | null = lessonRole
   ? createLessonProgress(lessonRole)
   : null;
 let lessonTaskCompleted = false;
+let smokeRun: SmokeTrainingRun = createSmokeTrainingRun();
+let smokeFinished = false;
+let smokeObservation = '';
+let smokeLastHud = 0;
 let lessonShelterStage = 0;
 let lessonMarked202 = false;
 let lessonCornersChecked = false;
@@ -557,7 +581,7 @@ function lesson202DoorTemp(): number {
 function lessonSmokeAtStairDoor(): number {
   const roomId = currentRoom === 'room-201-F1' ? 'corridor-F1' : currentRoom;
   const room = def.building.rooms[roomId]?.room;
-  if (!room) return 0.4;
+  if (!room) return smokeTrainingRoomSmoke(roomId, 0.4);
   let sum = 0;
   let count = 0;
   for (const [index, cell] of room.cells.entries()) {
@@ -567,8 +591,10 @@ function lessonSmokeAtStairDoor(): number {
     sum += cell.smoke;
     count += 1;
   }
-  // 202 是唯一火源，走廊只接收少量串烟；未启用 stepLinkSmoke 时给教学烟量基准。
-  return count ? Math.max(0.42, sum / count) : 0.42;
+  const measured = count ? sum / count : 0;
+  if (!smokeTrainingMode) return Math.max(0.42, measured);
+  // 专项训练让楼梯段也有清晰的烟量梯度；原居民剧情仍沿用 0.42 决策基准。
+  return smokeTrainingRoomSmoke(roomId, measured);
 }
 
 function closeLessonDialog(): void {
@@ -797,7 +823,7 @@ function returnToLessonRoom201(): void {
 function allowLessonAccess(link: RoomLink, proceed: () => void): boolean {
   if (!isLesson || ended) return true;
 
-  if (lessonRole === 'resident' && lessonShelterStage === 0) {
+  if (lessonRole === 'resident' && lessonShelterStage === 0 && !smokeTrainingMode) {
     const goingTowardExit =
       currentRoom === 'room-201-F1' ||
       currentRoom === 'corridor-F1' ||
@@ -1493,6 +1519,7 @@ function renderLessonActions(): void {
 }
 
 function lessonTaskTarget(): string {
+  if (smokeTrainingMode) return layout.entrance;
   if (lessonRole === 'resident') {
     if (lessonShelterStage > 0) {
       return currentRoom === 'room-201-F1' ? currentRoom : 'room-201-F1';
@@ -1826,9 +1853,11 @@ if (missionSelect) {
 const missionBrief = document.getElementById('mission-brief');
 if (missionBrief) {
   missionBrief.textContent = isLesson
-    ? lessonRole === 'resident'
-      ? '居民线：201 被困。报警后判断楼梯浓烟，选择低姿撤离或关门待援。'
-      : '消防线：202 搜救。报告、测温冷却、搜索标记、交接并安全返程。'
+    ? smokeTrainingMode
+      ? '专项实训：观察烟量并保持低姿，经走廊和楼梯间撤到一层出口。'
+      : lessonRole === 'resident'
+        ? '居民线：201 被困。报警后判断楼梯浓烟，选择低姿撤离或关门待援。'
+        : '消防线：202 搜救。报告、测温冷却、搜索标记、交接并安全返程。'
     : mission
       ? mission.brief
       : '自由演练：按现场判断选择路线与救援顺序。';
@@ -1839,7 +1868,11 @@ if (isLesson) {
   const reset = document.getElementById('reset-btn');
   if (reset) reset.textContent = '重开本关';
   const title = document.querySelector('#meters h1 + span');
-  if (title) title.textContent = lessonRole === 'resident' ? '居民 · 201 被困' : '消防 · 202 搜救';
+  if (title) {
+    title.textContent = smokeTrainingMode
+      ? '居民课程 · 浓烟撤离实训'
+      : lessonRole === 'resident' ? '居民 · 201 被困' : '消防 · 202 搜救';
+  }
 }
 
 /** 每日挑战入口：带当前户型跳到当天种子，清掉旧查询串。 */
@@ -1914,6 +1947,7 @@ const movement = createMovementInput(window, document, (key) => {
     if (!startSceneRescue()) interact();
   }
   if (key === 'c') cycleStance();
+  if (key === 'q' && smokeTrainingMode) observeSmokeAtStair();
   if (key === 'v' && stage3d) {
     stage3d.recenterCamera();
     addLog('镜头已回到角色身后。');
@@ -2005,6 +2039,9 @@ if (sprayButton) {
   sprayButton.addEventListener('pointercancel', end);
   sprayButton.addEventListener('pointerleave', end);
 }
+
+document.getElementById('smoke-observe')?.addEventListener('click', observeSmokeAtStair);
+document.getElementById('smoke-route')?.addEventListener('click', navigateSmokeTraining);
 
 const rescueButton = document.getElementById('scene-rescue') as HTMLButtonElement | null;
 if (rescueButton) {
@@ -2310,7 +2347,9 @@ function roomDisplayName(roomId: string): string {
   if (roomId === def.startRoom) return '入口';
   const floor = def.building.rooms[roomId]?.floor;
   if (roomId.startsWith('stair')) {
-    return `${floor ?? 0}F 楼梯间`;
+    // 专项课程按居民楼层口径：F1 是二层，F0 是一层；原剧情文案保持不变。
+    const displayFloor = smokeTrainingMode ? (floor ?? 0) + 1 : floor ?? 0;
+    return `${displayFloor}F 楼梯间`;
   }
   if (household) {
     const label = zoneLabel(household, roomId);
@@ -2424,7 +2463,9 @@ function renderMission(): void {
   let threatText = mission?.pressureHint ?? '风向会改变烟路。';
   if (isLesson) {
     threatText =
-      lessonRole === 'resident'
+      smokeTrainingMode
+        ? '先观察烟量；烟区移动保持低姿，沿楼梯向一层出口撤离。'
+        : lessonRole === 'resident'
         ? lessonShelterStage > 0
           ? '已退回房间：关门、封缝、窗口求救，保持低姿。'
           : '楼梯口有烟：先判断，不盲目直立穿烟。'
@@ -2921,7 +2962,7 @@ function routeBlockedMessage(link: RoomLink): void {
 
 /** 教学关通行总闸：只拦截浓烟、热门和返程三个决策点。 */
 function lessonAccessGate(link: RoomLink, proceed: () => void): void {
-  if (isLesson && lessonRole === 'resident' && lessonShelterStage === 0) {
+  if (isLesson && lessonRole === 'resident' && lessonShelterStage === 0 && !smokeTrainingMode) {
     const nearExit = link.a === 'stair-F0' || link.b === 'stair-F0';
     const atSmokeDecision =
       link.kind === 'stair' ||
@@ -3340,9 +3381,15 @@ function finishStairWalk(): void {
   updateHud();
   checkOutcome();
   if (isLesson) {
-    routeQueue = [];
+    if (!smokeTrainingMode) routeQueue = [];
     faceNextExit();
-    if (currentRoom === targetRoom() && lessonRole === 'firefighter') {
+    if (smokeTrainingMode) {
+      lessonAutoRoute = !smokeFinished
+        && currentRoom !== layout.entrance
+        && currentRoom !== 'stair-F1'
+        && currentRoom !== 'stair-F0';
+      lessonAutoPauseUntil = performance.now() + 360;
+    } else if (currentRoom === targetRoom() && lessonRole === 'firefighter') {
       lessonAutoRoute = false;
     } else if (lessonAutoRoute) {
       lessonAutoPauseUntil = performance.now() + 420;
@@ -3558,7 +3605,13 @@ function finishTransitAction(): void {
     routeQueue = [];
     pendingFace = true;
     pendingFaceAt = performance.now();
-    if (currentRoom === 'corridor-F1' && lessonRole === 'firefighter' && !lessonTaskCompleted) {
+    if (smokeTrainingMode) {
+      lessonAutoRoute = !smokeFinished
+        && currentRoom !== layout.entrance
+        && currentRoom !== 'corridor-F1'
+        && currentRoom !== 'stair-F1';
+      lessonAutoPauseUntil = performance.now() + 360;
+    } else if (currentRoom === 'corridor-F1' && lessonRole === 'firefighter' && !lessonTaskCompleted) {
       lessonAutoRoute = false;
     } else if (currentRoom === targetRoom() && lessonRole === 'firefighter') {
       lessonAutoRoute = false;
@@ -3707,7 +3760,7 @@ function updateInteract(): void {
 
   const sprayButton = document.getElementById('scene-spray');
   const toolBadge = document.getElementById('scene-tool');
-  const canSpray = !isLesson && sceneCanAct() && currentRoom === targetRoom();
+  const canSpray = !isLesson && sceneCanAct() && currentRoom === targetRoom() && !smokeTrainingMode;
   sprayButton?.classList.toggle('show', canSpray);
   sprayButton?.classList.toggle('active', scene.spraying);
   toolBadge?.classList.toggle('show', canSpray);
@@ -4021,6 +4074,102 @@ interactButton?.addEventListener('click', interact);
 const stanceButton = document.getElementById('stance-toggle') as HTMLButtonElement | null;
 const soundButton = document.getElementById('sound-toggle') as HTMLButtonElement | null;
 
+function observeSmokeAtStair(): void {
+  if (!smokeTrainingMode || ended || quizOpen) return;
+  if (!isSmokeTrainingZone(currentRoom, smokeTrainingRoomSmoke(currentRoom, 0))) {
+    addLog('请在二层走廊或楼梯间观察烟量。', 'info');
+    return;
+  }
+  const smoke = lessonSmokeAtStairDoor();
+  smokeRun = observeSmoke(smokeRun, smoke, roomOf(currentRoom).t);
+  const observation = formatSmokeObservation(smoke);
+  smokeObservation = `${observation.level}。${observation.advice}`;
+  showCaption('现场观察', smokeObservation);
+  addLog(`烟量观察：${smokeObservation}`, 'info');
+  updateSmokeTrainingHud(true);
+}
+
+function navigateSmokeTraining(): void {
+  if (!smokeTrainingMode || ended || quizOpen || transitAction || stairWalk || pendingTransitLink) return;
+  // 到二层楼梯间、一层楼梯间分别停一下，让玩家确认下一段；门厅后连续撤到出口。
+  lessonAutoRoute = currentRoom !== 'corridor-F1' && currentRoom !== 'stair-F1';
+  lessonAutoPauseUntil = performance.now() + 300;
+  const links = def.building.links.filter((link) =>
+    link.a === currentRoom || link.b === currentRoom
+  );
+  if (currentRoom === 'corridor-F1') {
+    const stairDoor = links.find((link) =>
+      link.kind === 'door' &&
+      (link.a === 'stair-F1' || link.b === 'stair-F1')
+    );
+    if (stairDoor) {
+      beginAccessApproach(stairDoor);
+      showCaption('撤离导航', '沿走廊前往楼梯间；移动时保持低姿。');
+    }
+    return;
+  }
+  if (currentRoom === 'stair-F1') {
+    const down = links.find((link) =>
+      link.kind === 'stair' &&
+      (link.a === 'stair-F0' || link.b === 'stair-F0')
+    );
+    if (down) {
+      beginAccessApproach(down);
+      showCaption('撤离导航', '沿楼梯下行；低姿通过梯段，到一层后继续前往出口。');
+    }
+    return;
+  }
+  const route = findRoutes(def.building, currentRoom, layout.entrance, actor, 1)[0];
+  if (route) {
+    routeQueue = [];
+    startRouteQueue(route);
+    showCaption('撤离导航', '沿路线前往一层安全出口。');
+  }
+}
+
+function updateSmokeTrainingHud(force = false): void {
+  if (!smokeTrainingMode) return;
+  const hud = document.getElementById('smoke-training-hud');
+  if (hud) hud.hidden = false;
+  const now = performance.now();
+  if (!force && now - smokeLastHud < 180) return;
+  smokeLastHud = now;
+  const ratio = smokeRun.smokeMovingSeconds > 0
+    ? Math.round((smokeRun.lowStanceSeconds / smokeRun.smokeMovingSeconds) * 100)
+    : null;
+  const checkpoint = currentRoom === 'corridor-F1'
+    ? (smokeRun.observed ? '已观察 · 前往楼梯间' : '走廊观察点')
+    : currentRoom === 'stair-F1' ? '二层楼梯间 · 低姿下行'
+      : currentRoom === 'stair-F0' ? '一层楼梯间 · 继续到出口'
+        : currentRoom === 'entrance' ? '一层安全出口' : '撤离路线';
+  const setText = (id: string, text: string): void => {
+    const node = document.getElementById(id);
+    if (node) node.textContent = text;
+  };
+  setText('smoke-training-checkpoint', checkpoint);
+  setText('smoke-training-observed', smokeRun.observed
+    ? `烟量 ${Math.round(smokeRun.observedSmoke * 100)}% · 已观察`
+    : '烟量未观察 · 按 Q');
+  setText('smoke-training-stance', `姿态：${STANCE_LABEL[actor.stance]}`);
+  setText('smoke-training-ratio', ratio === null
+    ? '低姿 — · 直立 0.0s'
+    : `低姿 ${ratio}% · 直立 ${smokeRun.uprightSeconds.toFixed(1)}s`);
+  setText('smoke-training-guide', smokeFinished
+    ? '已到达安全区域，正在返回课程复盘……'
+    : smokeObservation || (smokeRun.observed
+      ? '保持低姿，沿走廊进入楼梯间并下到一层；不要在烟中站立停留。'
+      : '先按 Q 或点击“观察烟量”，再决定是否压低身体撤离。'));
+  const routeButton = document.getElementById('smoke-route');
+  if (routeButton) {
+    routeButton.textContent = currentRoom === 'corridor-F1'
+      ? '导航到楼梯口'
+      : currentRoom.startsWith('stair-F1') ? '开始下楼'
+        : currentRoom.startsWith('stair-F0') ? '继续前往出口' : '导航到一层出口';
+  }
+  const observe = document.getElementById('smoke-observe') as HTMLButtonElement | null;
+  if (observe) observe.hidden = smokeRun.observed;
+}
+
 function paintStance(): void {
   if (!stanceButton) return;
   stanceButton.textContent = `姿态 · ${STANCE_LABEL[actor.stance]}`;
@@ -4202,7 +4351,9 @@ function handleConfirm(id: string): void {
 function updateHud(): void {
   const exposure = clamp01(actor.exposure.smoke + actor.exposure.heat);
   let phase = '搜救';
-  if (isLesson && lessonRole === 'resident') {
+  if (smokeTrainingMode) {
+    phase = '低姿撤离';
+  } else if (isLesson && lessonRole === 'resident') {
     phase = lessonShelterStage > 0 ? '关门待援' : '撤离';
   } else if (isLesson && lessonRole === 'firefighter') {
     phase = lessonTaskCompleted ? '返程' : currentRoom === 'room-202-F1' ? '搜救' : '接近';
@@ -4217,6 +4368,8 @@ function updateHud(): void {
     residentLabel = compact
       ? `救出 ${summary.rescued}/${summary.total}`
       : `救出 ${summary.rescued}/${summary.total} · 区域 ${summary.done}/${household.zones.length}`;
+  } else if (smokeTrainingMode) {
+    residentLabel = '专项训练 · 到达一层出口';
   } else if (isLesson && lessonRole === 'resident') {
     residentLabel = lessonShelterStage > 0 ? '已退回 201 · 等待救援' : '201 被困者 · 正在撤离';
   } else if (crowd) {
@@ -4233,7 +4386,9 @@ function updateHud(): void {
     room: roomDisplayName(currentRoom),
     target: roomDisplayName(targetRoom()),
     phase,
-    seedLabel: isLesson ? (lessonRole === 'resident' ? '居民身份' : '消防身份') : daily ? `每日 #${seed}` : `种子 ${seed}`,
+    seedLabel: isLesson
+      ? smokeTrainingMode ? '浓烟实训' : lessonRole === 'resident' ? '居民身份' : '消防身份'
+      : daily ? `每日 #${seed}` : `种子 ${seed}`,
     staminaPct: Math.round(actor.stamina * 100),
     airPct: Math.round(actor.air * 100),
     exposurePct: Math.round(exposure * 100),
@@ -4242,10 +4397,11 @@ function updateHud(): void {
     timeSeconds: roomOf(targetRoom()).t,
   });
   renderMission();
-  if (isLesson) renderLessonActions();
+  if (isLesson && !smokeTrainingMode) renderLessonActions();
   // 任意房间都能走动：触屏方向键在未结束、未答题时保持可用。
   document.body.classList.toggle('can-move', !ended && !quizOpen);
   document.body.classList.toggle('lesson-mode', isLesson);
+  document.body.classList.toggle('smoke-training', smokeTrainingMode);
   document.body.dataset.lessonRole = lessonRole ?? '';
 }
 
@@ -4258,6 +4414,20 @@ function setupLessonChrome(): void {
   document.querySelector<HTMLElement>('[data-panel="routes"] h2')?.remove();
   const oldRouteHint = document.querySelector<HTMLElement>('[data-panel="routes"] .flow-help');
   if (oldRouteHint) oldRouteHint.hidden = true;
+  if (smokeTrainingMode) {
+    const actionBox = document.getElementById('lesson-actions');
+    const guide = document.querySelector<HTMLElement>('.lesson-guide');
+    const competencies = document.getElementById('lesson-competencies');
+    const tabs = document.querySelector<HTMLElement>('.panel-tabs');
+    if (actionBox) actionBox.hidden = true;
+    if (guide) guide.hidden = true;
+    if (competencies) competencies.hidden = true;
+    if (tabs) tabs.hidden = true;
+    const routeTitle = document.querySelector<HTMLElement>('[data-panel="routes"] h2');
+    if (routeTitle) routeTitle.textContent = '浓烟实训';
+    const routeList = document.getElementById('routes');
+    if (routeList) routeList.hidden = true;
+  }
   const actionButtons = document.querySelector<HTMLElement>('#routes-panel .actions');
   if (actionButtons) {
     // 教学关只保留“重开本关”；不用 CSS 覆盖 hidden，避免可见按钮与
@@ -4330,6 +4500,34 @@ function startPostQuiz(): void {
   });
 }
 
+function finishSmokeTraining(): void {
+  if (smokeFinished) return;
+  smokeFinished = true;
+  const result = smokeTrainingResult(smokeRun, true);
+  const payload = {
+    unitId: 'resident-smoke',
+    completed: result.completed,
+    mastered: result.mastered,
+    score: result.score,
+    observed: smokeRun.observed,
+    lowStanceRatio: result.lowStanceRatio,
+    uprightSeconds: smokeRun.uprightSeconds,
+    reasons: result.reasons,
+  };
+  try {
+    sessionStorage.setItem('golden-hour.course.simulation-result', JSON.stringify(payload));
+  } catch {
+    // 回跳仍可进行；课程页会提示手动查看结果。
+  }
+  showCaption('训练完成', result.mastered
+    ? `低姿通过 ${Math.round(result.lowStanceRatio * 100)}%，正在返回课程复盘。`
+    : '已完成撤离。返回课程查看哪些动作还需要修正。');
+  updateSmokeTrainingHud(true);
+  window.setTimeout(() => {
+    window.location.href = './course.html?unit=resident-smoke&simulation=complete';
+  }, 1600);
+}
+
 function checkOutcome(): void {
   if (ended) return;
   if (isLesson && lessonRole) {
@@ -4343,6 +4541,7 @@ function checkOutcome(): void {
     if (
       lessonRole === 'resident' &&
       lessonShelterStage === 0 &&
+      !smokeTrainingMode &&
       currentRoom === layout.entrance &&
       (lessonActionDone('route:low-stance') || lessonActionDone('route:run-smoke'))
     ) {
@@ -5072,6 +5271,26 @@ function updateWorld(dt: number): void {
     }
   }
 
+  if (smokeTrainingMode && !ended && !quizOpen && !fadeLock) {
+    const trainingRoom = roomOf(currentRoom);
+    const localSmoke = trainingRoom.cells.length > 0
+      ? trainingRoom.cells.reduce((sum, cell) => sum + cell.smoke, 0) / trainingRoom.cells.length
+      : 0;
+    // 穿门动作本身不计姿态；楼梯自动下行时 lastMove 为空，以 stairWalk 判定移动。
+    const trainingMoving = Boolean(stairWalk) || isMovingVelocity(lastMove);
+    smokeRun = recordSmokeFrame(smokeRun, {
+      roomId: currentRoom,
+      x: actor.x,
+      z: actor.z,
+      moving: trainingMoving,
+      stance: actor.stance,
+      smoke: smokeTrainingRoomSmoke(currentRoom, localSmoke),
+      dt: Math.min(dt, 0.1),
+    });
+    updateSmokeTrainingHud();
+    if (currentRoom === layout.entrance && !smokeFinished) finishSmokeTraining();
+  }
+
   // 教学自动续走：每段抵达后短暂停顿，让玩家看清房间与提示；遇到决策点即停。
   if (
     isLesson &&
@@ -5178,8 +5397,19 @@ function renderWorld(dt: number): void {
     stage3d.setProps(
       currentProps().map((prop) => ({ ...prop, used: usedProps.has(prop.id) }))
     );
+    const currentRoomState = roomOf(currentRoom);
+    const trainingSmokeFloor = smokeTrainingMode ? smokeTrainingRoomSmoke(currentRoom, 0) : 0;
+    const viewRoom = trainingSmokeFloor > 0
+      ? {
+          ...currentRoomState,
+          cells: currentRoomState.cells.map((cell) => ({
+            ...cell,
+            smoke: Math.max(cell.smoke, trainingSmokeFloor),
+          })),
+        }
+      : currentRoomState;
     stage3d.sync({
-      room: roomOf(currentRoom),
+      room: viewRoom,
       actor,
       dt,
       moving: lastMove,
@@ -5386,7 +5616,24 @@ if (stage3d) {
   const room = plan?.byId[currentRoom] ?? null;
   const first = routes[0]?.steps[0] ?? null;
   const port = room && first ? room.ports.find((item) => item.linkId === first.id) ?? null : null;
-  if (room && port) {
+  if (smokeTrainingMode) {
+    actor.x = -1.8;
+    actor.z = 1.4;
+    actor.stance = 'upright';
+    const stairDoor = def.building.links.find((link) =>
+      link.kind === 'door' &&
+      ((link.a === 'corridor-F1' && link.b === 'stair-F1') ||
+       (link.b === 'corridor-F1' && link.a === 'stair-F1'))
+    );
+    if (stairDoor) {
+      openedLinks.add(stairDoor.id);
+      const ports = doorPort(def.building, stairDoor);
+      const port = ports && room
+        ? (stairDoor.a === currentRoom ? ports.a : ports.b)
+        : null;
+      if (port) openDoor(port);
+    }
+  } else if (room && port) {
     const local = entryPoint(room, port, 1.3);
     actor.x = local.x;
     actor.z = local.z;
@@ -5403,7 +5650,10 @@ loop = startBuildingFrame({ update: updateWorld, render: renderWorld, hud: hudTi
 if (isLesson) {
   // 教学关不做课前测，直接进入身份简报。
   playIntro();
-  if (lessonRole === 'resident') {
+  if (smokeTrainingMode) {
+    addLog('专项训练：先观察烟量，再按 C 低姿通过走廊和楼梯间，到达一层入口。', 'info');
+    updateSmokeTrainingHud(true);
+  } else if (lessonRole === 'resident') {
     addLog('你是 201 住户：先报警，再根据楼梯口烟量决定撤离或待援。', 'info');
   } else {
     addLog('你是首批搜救消防员：先报告，再处置 202 热门，完成搜索与交接。', 'info');
@@ -5418,6 +5668,13 @@ if (isLesson) {
 function showLessonBriefing(): void {
   if (!lessonRole) return;
   const resident = lessonRole === 'resident';
+  if (smokeTrainingMode) {
+    const introTitle = document.querySelector('#cinema-intro b');
+    const introSub = document.querySelector('#cinema-intro span');
+    if (introTitle) introTitle.textContent = '课程实训 · 浓烟判断与低姿撤离';
+    if (introSub) introSub.textContent = '观察烟量 → 压低身体 → 沿楼梯撤到一层';
+    return;
+  }
   const introTitle = document.querySelector('#cinema-intro b');
   const introSub = document.querySelector('#cinema-intro span');
   if (introTitle) introTitle.textContent = resident ? '居民线 · 201 被困' : '消防线 · 202 搜救';

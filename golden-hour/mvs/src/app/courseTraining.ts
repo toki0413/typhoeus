@@ -15,6 +15,9 @@ export interface CourseRun {
   mistakes: number;
   quizCorrect: number;
   firstPassPerfect: boolean;
+  simulationCompleted: boolean;
+  simulationMastered: boolean;
+  simulationScore: number | null;
   completed: boolean;
 }
 
@@ -46,6 +49,9 @@ export function createCourseRun(unitId: string): CourseRun {
     mistakes: 0,
     quizCorrect: 0,
     firstPassPerfect: true,
+    simulationCompleted: false,
+    simulationMastered: false,
+    simulationScore: null,
     completed: false,
   };
 }
@@ -83,6 +89,12 @@ export function submitCurrentStep(unit: CourseUnit, run: CourseRun): CourseRun {
   if (!step || run.completed) return run;
 
   if (step.kind === 'brief') return { ...run, passed: true };
+
+  if (step.kind === 'simulation') {
+    return run.simulationCompleted
+      ? { ...run, passed: true }
+      : { ...run, passed: false, feedback: '请先进入 3D 场景并完成撤离；中途返回不会记为完成。' };
+  }
 
   if (step.kind === 'scenario') {
     const choice = step.choices.find((item) => item.id === run.selectedChoice);
@@ -140,11 +152,56 @@ export function advanceCourseRun(unit: CourseUnit, run: CourseRun): CourseRun {
     passed: false,
     feedback: '',
     quizCorrect: 0,
+    simulationCompleted: run.simulationCompleted,
+    simulationMastered: run.simulationMastered,
+    simulationScore: run.simulationScore,
+  };
+}
+
+export function applySimulationResult(
+  run: CourseRun,
+  result: { completed: boolean; mastered: boolean; score: number }
+): CourseRun {
+  if (!result.completed) return run;
+  return {
+    ...run,
+    simulationCompleted: true,
+    simulationMastered: result.mastered,
+    simulationScore: Math.max(0, Math.min(100, Math.round(result.score))),
+    firstPassPerfect: run.firstPassPerfect && result.mastered,
+  };
+}
+
+/** 从会话快照恢复理论尝试与实训成绩；当前步骤的答案和通过状态仍由课程页重建。 */
+export function restoreCourseRunScoring(
+  run: CourseRun,
+  saved: Partial<CourseRun> | null | undefined
+): CourseRun {
+  if (!saved || saved.unitId !== run.unitId) return run;
+  const mistakes = Number.isFinite(saved.mistakes)
+    ? Math.max(0, Math.round(saved.mistakes!))
+    : run.mistakes;
+  const simulationScore = saved.simulationCompleted === true && Number.isFinite(saved.simulationScore)
+    ? Math.max(0, Math.min(100, Math.round(saved.simulationScore!)))
+    : null;
+  const simulationCompleted = simulationScore !== null;
+  return {
+    ...run,
+    mistakes,
+    firstPassPerfect: mistakes === 0 && saved.firstPassPerfect !== false,
+    quizCorrect: Number.isFinite(saved.quizCorrect)
+      ? Math.max(0, Math.round(saved.quizCorrect!))
+      : run.quizCorrect,
+    simulationCompleted,
+    simulationMastered: simulationCompleted && saved.simulationMastered === true,
+    simulationScore,
   };
 }
 
 export function courseScore(run: CourseRun): number {
-  return Math.max(0, 100 - run.mistakes * MISTAKE_PENALTY);
+  const quizScore = Math.max(0, 100 - run.mistakes * MISTAKE_PENALTY);
+  if (run.simulationScore === null) return quizScore;
+  return Math.round(quizScore * 0.5 + run.simulationScore * 0.5);
 }
 
 export function completeUnitProgress(
@@ -158,7 +215,8 @@ export function completeUnitProgress(
   const score = courseScore(run);
   const next: UnitProgress = {
     completed: true,
-    mastered: Boolean(previous?.mastered) || run.firstPassPerfect,
+    mastered: Boolean(previous?.mastered) ||
+      (run.firstPassPerfect && (run.simulationScore === null || run.simulationMastered)),
     bestScore: Math.max(previous?.bestScore ?? 0, score),
     runs: (previous?.runs ?? 0) + 1,
     lastAt: Number.isFinite(at) ? at : Date.now(),

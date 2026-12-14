@@ -58,6 +58,7 @@ async function scan(path, label) {
 
 try {
   await scan('building.html?zones=multi', 'building');
+  await scan('building.html?lesson=resident&unit=resident-smoke', 'smoke-training');
   await scan('course.html', 'course');
   await scan('drills.html', 'drills');
   check('无页面级异常', errors.length === 0, errors.join(' | '));
