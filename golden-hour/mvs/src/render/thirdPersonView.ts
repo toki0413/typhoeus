@@ -154,6 +154,8 @@ export interface ThirdPersonStage {
   faceHeading(target: number, dt: number): void;
   /** 让角色朝向 (dx,dz)，镜头转到角色身后；进入房间或开始上楼时用。 */
   faceDirection(dx: number, dz: number): void;
+  /** 手动环视后一键回到角色身后，并恢复默认俯角。 */
+  recenterCamera(): void;
   /** 设置当前房间的补给点；同 id 重复设置不会重建几何。 */
   setProps(props: StageProp[]): void;
   /** 设置同层平面；states 用于给邻房地砖上色。 */
@@ -1066,6 +1068,8 @@ export function createThirdPersonStage(
   let smokeBottom = WALL_H;
   /** 上次手动拖拽镜头的时间；自动跟随时短暂让位给手动环视。 */
   let lastLookAt = 0;
+  /** V 键回正会持续到接近目标，角色站定时也能完成。 */
+  let cameraRecenterRequested = false;
   /** 上次刷新邻房地砖火场配色的时间。 */
   let lastWorldPaint = 0;
 
@@ -1240,6 +1244,7 @@ export function createThirdPersonStage(
     if (Math.hypot(event.clientX - pressX, event.clientY - pressY) > 6) pressMoved = true;
     yaw -= dx * 0.006;
     pitch = clamp(pitch + dy * 0.0045, 0.08, 1.12);
+    cameraRecenterRequested = false;
     lastLookAt = performance.now();
   }
 
@@ -1771,12 +1776,21 @@ export function createThirdPersonStage(
       const moveHeading = Math.atan2(input.moving.x, input.moving.z);
       headingTarget = moveHeading;
       heading = dampAngle(heading, moveHeading, 16, dt);
-      // 点击自动行走时镜头缓慢回到身后；手动拖拽后 0.7s 内不抢镜头。
-      if (input.follow && !dragging && performance.now() - lastLookAt > 700) {
-        yaw = dampAngle(yaw, heading + Math.PI, 2.4, dt);
-      }
     } else if (headingTarget !== null) {
       heading = dampAngle(heading, headingTarget, 16, dt);
+    }
+    // 键盘移动、自动寻路和 V 键共用回正通道；手动拖动期间始终让路。
+    const shouldFollow = input.follow && !dragging && performance.now() - lastLookAt > 700;
+    if ((shouldFollow || cameraRecenterRequested) && !dragging) {
+      yaw = dampAngle(yaw, heading + Math.PI, cameraRecenterRequested ? 7 : 3.4, dt);
+      pitch += (0.38 - pitch) * (1 - Math.exp(-5 * dt));
+      const yawError = Math.abs(Math.atan2(
+        Math.sin(heading + Math.PI - yaw),
+        Math.cos(heading + Math.PI - yaw)
+      ));
+      if (cameraRecenterRequested && yawError < 0.015 && Math.abs(pitch - 0.38) < 0.01) {
+        cameraRecenterRequested = false;
+      }
     }
     playerRoot.rotation.y = heading;
 
@@ -2106,7 +2120,9 @@ export function createThirdPersonStage(
     const len = Math.hypot(dx, dz);
     if (!Number.isFinite(len) || len < 1e-4) return;
     heading = Math.atan2(dx / len, dz / len);
+    headingTarget = heading;
     yaw = heading + Math.PI;
+    cameraRecenterRequested = false;
   }
 
   /** 世界点投影到页面坐标（客户端像素），供调试与自动化点击。 */
@@ -2189,6 +2205,10 @@ export function createThirdPersonStage(
       if (dt <= 0) heading = target;
     },
     faceDirection,
+    recenterCamera() {
+      cameraRecenterRequested = true;
+      lastLookAt = 0;
+    },
     setProps,
     setFloor,
     setRoom,

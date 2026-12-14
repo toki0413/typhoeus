@@ -97,6 +97,7 @@ import { createThirdPersonStage, type ThirdPersonStage } from './render/thirdPer
 import { residentFollowPoint, residentMarkers, residentVisualState, type ResidentVisualState } from './render/residents';
 import { installDiagnostics } from './app/diagnostics';
 import { createMovementInput } from './app/buildingInput';
+import { createPointerActionInput } from './app/pointerActions';
 import { createBuildingAudio } from './audio/buildingAudio';
 import { STANCE_LABEL, nextStance } from './app/stance';
 import { nearestProp, roomProps, type RoomProp } from './app/roomProps';
@@ -1426,8 +1427,8 @@ function renderLessonActions(): void {
     const manualHint = traveling
       ? ''
       : coarsePointer
-        ? '<p class="lesson-manual-hint">可用左下方向键移动，拖动画面环视；点操作按钮会自动走到对应位置。</p>'
-        : '<p class="lesson-manual-hint">可直接用 WASD / 方向键移动，拖动鼠标环视；点操作按钮会自动走到对应位置。</p>';
+        ? '<p class="lesson-manual-hint">可用左下方向键移动，单指拖动画面环视；点操作按钮会自动走到对应位置。</p>'
+        : '<p class="lesson-manual-hint">可用 WASD / 方向键移动、左键点地面寻路；右键拖动环视，<kbd>V</kbd> 键回正镜头。点操作按钮会自动走到对应位置。</p>';
     box.innerHTML = `<p class="lesson-guide">${guide}</p><div class="lesson-action-buttons">${actions}</div>${manualHint}`;
     box.hidden = false;
   }
@@ -1909,6 +1910,10 @@ const movement = createMovementInput(window, document, (key) => {
     if (!startSceneRescue()) interact();
   }
   if (key === 'c') cycleStance();
+  if (key === 'v' && stage3d) {
+    stage3d.recenterCamera();
+    addLog('镜头已回到角色身后。');
+  }
   if (key === 'm') toggleSound();
 });
 
@@ -1951,15 +1956,24 @@ window.addEventListener('keydown', (event) => {
     stopAutoWalk();
   }
 });
-// 鼠标左键按住喷射；右键拖动视角。 pointerdown 在画布阶段开启，避免点击 UI 误喷。
-canvas.addEventListener('mousedown', (event) => {
-  if (event.button === 0 && sceneCanAct()) {
+// 左键短按地面移动、按住喷射；右键拖动视角，触屏轻点仍由舞台直接拾取。
+createPointerActionInput(window, canvas, {
+  canSpray: sceneCanAct,
+  onClick: (clientX, clientY) => {
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    handleCanvasPick({
+      x: ((clientX - rect.left) / rect.width) * 2 - 1,
+      y: -((clientY - rect.top) / rect.height) * 2 + 1,
+    });
+  },
+  onSprayStart: () => {
     spraying = true;
     stopAutoWalk();
-  }
-});
-window.addEventListener('mouseup', (event) => {
-  if (event.button === 0) spraying = false;
+  },
+  onSprayEnd: () => {
+    spraying = false;
+  },
 });
 window.addEventListener('keyup', (event) => {
   if (event.code === 'KeyF') spraying = false;
@@ -4802,6 +4816,7 @@ function updateWorld(dt: number): void {
       const desired = worldMove(input);
       moveVelocity = smoothMoveVelocity(moveVelocity, desired, dt);
       lastMove = { x: moveVelocity.x, z: moveVelocity.z };
+      autoFollowing = true;
       const speed = Math.hypot(lastMove.x, lastMove.z);
       if (speed > 0.02) {
         const targetHeading = Math.atan2(lastMove.x, lastMove.z);
