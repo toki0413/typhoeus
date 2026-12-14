@@ -28,6 +28,7 @@ export type ResidentTone =
   | 'rescued';
 
 export interface ThirdPersonMarker {
+  id: string;
   x: number;
   z: number;
   state: ResidentTone;
@@ -93,6 +94,7 @@ export interface PickResult {
   point: { x: number; z: number };
   roomId: string | null;
   doorLinkId: string | null;
+  residentId?: string | null;
 }
 
 /** 房间里可走到的补给点；used 后变暗且不再响应交互。 */
@@ -894,7 +896,8 @@ export function createThirdPersonStage(
   playerRoot.add(blobShadow);
 
   // —— 居民：最多 4 个胶囊，按状态着色 ——
-  const residentMeshes = Array.from({ length: 8 }, () => {
+  const residentHitMeshes: THREE.Mesh[] = [];
+  const residentMeshes = Array.from({ length: 8 }, (_, index) => {
     const material = new THREE.MeshStandardMaterial({
       color: 0x6fbf9a,
       roughness: 0.85,
@@ -903,6 +906,14 @@ export function createThirdPersonStage(
     mesh.castShadow = true;
     mesh.visible = false;
     roomGroup.add(mesh);
+    const hit = new THREE.Mesh(
+      new THREE.CapsuleGeometry(0.3, 0.85, 4, 8),
+      new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false })
+    );
+    hit.visible = false;
+    hit.userData.residentIndex = index;
+    roomGroup.add(hit);
+    residentHitMeshes.push(hit);
     return mesh;
   });
 
@@ -919,6 +930,7 @@ export function createThirdPersonStage(
     body: THREE.Mesh;
     head: THREE.Mesh;
     arms: { left: EscortArm; right: EscortArm };
+    hit: THREE.Mesh;
   }
   const makeEscortArm = (side: -1 | 1, coat: THREE.Material, skin: THREE.Material): EscortArm => {
     const shoulder = new THREE.Group();
@@ -963,9 +975,15 @@ export function createThirdPersonStage(
       right: makeEscortArm(1, coat, skin),
     };
     root.add(arms.left.shoulder, arms.right.shoulder);
+    const hit = new THREE.Mesh(
+      new THREE.CapsuleGeometry(0.34, 0.85, 4, 8),
+      new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false })
+    );
+    hit.position.y = 0.85;
+    root.add(hit);
     root.visible = false;
     scene.add(root);
-    return { root, body, head, arms };
+    return { root, body, head, arms, hit };
   };
   const escortVisuals = [makeEscortVisual(), makeEscortVisual(), makeEscortVisual(), makeEscortVisual()];
   const leadRopes = Array.from({ length: escortVisuals.length }, () => {
@@ -1830,11 +1848,19 @@ export function createThirdPersonStage(
     for (let i = 0; i < residentMeshes.length; i++) {
       const mesh = residentMeshes[i];
       const marker = visible[i];
+      const hit = residentHitMeshes[i];
       if (!marker) {
         mesh.visible = false;
+        if (hit) hit.visible = false;
         continue;
       }
       mesh.visible = true;
+      mesh.userData.residentId = marker.id;
+      if (hit) {
+        hit.visible = true;
+        hit.userData.residentId = marker.id;
+        hit.position.set(marker.x, 0.85, marker.z);
+      }
       mesh.position.set(marker.x, 0.24, marker.z);
       mesh.rotation.z =
         marker.state === 'unconscious' || marker.state === 'dead' ? Math.PI / 2 : 0;
@@ -1984,6 +2010,7 @@ export function createThirdPersonStage(
     followers.slice(0, escortVisuals.length).forEach((follower, index) => {
       const visual = escortVisuals[index];
       visual.root.visible = true;
+      visual.hit.userData.residentId = follower.id;
       // 主逻辑已维护跟随坐标；渲染层只做平滑，避免模拟位置和画面各走一套。
       const tx = roomCenter.x + follower.x;
       const tz = roomCenter.z + follower.z;
@@ -2149,11 +2176,34 @@ export function createThirdPersonStage(
     raycaster.near = 0.05;
     raycaster.far = 40;
 
+    const hits = cameraObstacles.length > 0 ? raycaster.intersectObjects(cameraObstacles, true) : [];
+    const first = hits[0] ?? null;
+    const doorHit = floorWorld
+      ? raycaster.intersectObjects(floorWorld.doorHits, false)[0] ?? null
+      : null;
+    if (doorHit && (!first || doorHit.distance < first.distance + 0.08)) {
+      const linkId = floorWorld?.doorLinkAt(doorHit.object);
+      if (linkId) {
+        const point = { x: doorHit.point.x, z: doorHit.point.z };
+        return { point, roomId: currentRoomId, doorLinkId: linkId };
+      }
+    }
+    const escortHits = escortVisuals.map((visual) => visual.hit);
+    const residentHits = raycaster.intersectObjects([...residentHitMeshes, ...escortHits], false);
+    const residentHit = residentHits.find((hit) => hit.object.visible && hit.object.userData.residentId);
+    // 墙体/门板/家具比居民更近时，不允许隔着障碍物点人。
+    if (residentHit && (!first || residentHit.distance < first.distance - 0.05)) {
+      return {
+        point: { x: residentHit.point.x, z: residentHit.point.z },
+        roomId: currentRoomId,
+        doorLinkId: null,
+        residentId: residentHit.object.userData.residentId as string,
+      };
+    }
+
     const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -floorY);
     const floorPoint = new THREE.Vector3();
     const hitFloor = raycaster.ray.intersectPlane(plane, floorPoint);
-    const hits = cameraObstacles.length > 0 ? raycaster.intersectObjects(cameraObstacles, true) : [];
-    const first = hits[0] ?? null;
 
     if (first && floorWorld) {
       const linkId = floorWorld.doorLinkAt(first.object);

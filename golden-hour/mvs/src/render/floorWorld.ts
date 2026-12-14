@@ -41,6 +41,8 @@ export interface FloorWorld {
   update(dt: number): void;
   /** 命中的门板对应的 link id；不是门返回 null。 */
   doorLinkAt(object: THREE.Object3D): string | null;
+  /** 门洞专用命中区；不参与相机遮挡，只用于点击拾取。 */
+  doorHits: THREE.Object3D[];
   dispose(): void;
 }
 
@@ -114,6 +116,7 @@ export function createFloorWorld(
   const colliders: THREE.Object3D[] = [];
   const doorVisuals = new Map<string, DoorVisual>();
   const doorMeshLinks = new Map<THREE.Object3D, string>();
+  const doorHits: THREE.Object3D[] = [];
   /** 每个房间的地砖材质，供火场状态实时上色。 */
   const roomTileMaterials = new Map<string, THREE.MeshStandardMaterial[]>();
 
@@ -236,6 +239,23 @@ export function createFloorWorld(
       cursor = end;
 
       const along = center + port.offset;
+      // 门洞/打开后的门板也需要可点；透明命中区不参与镜头遮挡。
+      const doorHit = new THREE.Mesh(
+        new THREE.BoxGeometry(
+          axis === 'z' ? 0.16 : port.width,
+          2.05,
+          axis === 'z' ? port.width : 0.16
+        ),
+        new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false })
+      );
+      doorHit.position.set(
+        axis === 'z' ? boundary : along,
+        1.025,
+        axis === 'z' ? along : boundary
+      );
+      addMesh(doorHit, group, false);
+      doorMeshLinks.set(doorHit, port.linkId);
+      doorHits.push(doorHit);
       if (port.kind === 'window') {
         const pane = new THREE.Mesh(
           new THREE.BoxGeometry(
@@ -395,5 +415,5 @@ export function createFloorWorld(
     return null;
   }
 
-  return { group, colliders, setDoors, updateStates, update, doorLinkAt, dispose };
+  return { group, colliders, setDoors, updateStates, update, doorLinkAt, doorHits, dispose };
 }

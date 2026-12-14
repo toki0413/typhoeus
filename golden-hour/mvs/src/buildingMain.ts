@@ -98,6 +98,7 @@ import { residentFollowPoint, residentMarkers, residentVisualState, type Residen
 import { installDiagnostics } from './app/diagnostics';
 import { createMovementInput } from './app/buildingInput';
 import { createPointerActionInput } from './app/pointerActions';
+import { rescueApproachPoint } from './app/contextInteraction';
 import { createBuildingAudio } from './audio/buildingAudio';
 import { STANCE_LABEL, nextStance } from './app/stance';
 import { nearestProp, roomProps, type RoomProp } from './app/roomProps';
@@ -836,6 +837,7 @@ function allowLessonAccess(link: RoomLink, proceed: () => void): boolean {
     !lessonTaskCompleted &&
     !lessonDoorControlled &&
     link.kind === 'door' &&
+    currentRoom === 'corridor-F1' &&
     (link.a === 'corridor-F1' || link.b === 'corridor-F1') &&
     (link.a === 'room-202-F1' || link.b === 'room-202-F1') &&
     lesson202DoorTemp() >= 0.3 &&
@@ -1030,6 +1032,7 @@ function runLessonAction(action: string): void {
     return;
   }
   if (action === 'search-corners') {
+    // 低帧率下玩家/自动化可能连点；路径尚未结束时不要重设目标，避免反复取消接近。
     if (autoWalk && pendingLessonSearchPoint) return;
     if (currentRoom !== 'room-202-F1') {
       addLog('进入 202 后才能排查角落。', 'danger');
@@ -1428,7 +1431,7 @@ function renderLessonActions(): void {
       ? ''
       : coarsePointer
         ? '<p class="lesson-manual-hint">可用左下方向键移动，单指拖动画面环视；点操作按钮会自动走到对应位置。</p>'
-        : '<p class="lesson-manual-hint">可用 WASD / 方向键移动、左键点地面寻路；右键拖动环视，<kbd>V</kbd> 键回正镜头。点操作按钮会自动走到对应位置。</p>';
+        : '<p class="lesson-manual-hint">可用 WASD / 方向键移动，左键点地面寻路、点居民牵引、点门接近；右键拖动环视，<kbd>V</kbd> 键回正镜头。</p>';
     box.innerHTML = `<p class="lesson-guide">${guide}</p><div class="lesson-action-buttons">${actions}</div>${manualHint}`;
     box.hidden = false;
   }
@@ -2099,10 +2102,14 @@ function updateSceneActions(dt: number): boolean {
     rescueProgress = null;
     return false;
   }
-  const target = nearestResident(
-    residents.map((resident) => ({ ...resident, discovered: findResident(resident, actor) })),
-    actor
-  );
+  const nearby = residents.map((resident) => ({
+    ...resident,
+    discovered: findResident(resident, actor),
+  }));
+  // 持续救援锁定当前目标，避免旁边更近的居民把进度“吸”走。
+  const target = rescueProgress
+    ? nearestResident(nearby.filter((resident) => resident.id === rescueProgress?.id), actor)
+    : nearestResident(nearby, actor);
   const escorted = household || isLesson
     ? nearestEscorted(residents, actor, ZONE_EXIT, CONFIRM_RADIUS)
     : null;
@@ -2930,7 +2937,7 @@ function lessonAccessGate(link: RoomLink, proceed: () => void): void {
     const is202 =
       (link.a === 'corridor-F1' && link.b === 'room-202-F1') ||
       (link.b === 'corridor-F1' && link.a === 'room-202-F1');
-    if (is202) {
+    if (is202 && currentRoom === 'corridor-F1') {
       allowLessonAccess(link, proceed);
       return;
     }
@@ -3142,8 +3149,8 @@ function singleRoute(link: RoomLink): Route {
 function beginAccessApproach(link: RoomLink, keepQueue = false): void {
   if (ended || quizOpen || fadeLock || transitAction || stairWalk || pendingTransitLink) return;
   if (isLesson && link.kind === 'door') {
-    allowLessonAccess(link, () => startTransitAction(link, true));
-    return;
+    // 准入检查通过后仍走下面的真实接近路径；到锚点再开始穿门。
+    if (!allowLessonAccess(link, () => undefined)) return;
   }
   // 手动选择其他通道会取消尚未完成的门口交接。
   pendingConfirmId = null;
@@ -4628,6 +4635,8 @@ let lastMove: { x: number; z: number } | null = null;
 let autoPath: PathStep[] = [];
 let autoIndex = 0;
 let autoWalk = false;
+/** 点击居民后的连续意图：自动走到身边并开始牵引，无需再点一次。 */
+let pendingCanvasRescue: string | null = null;
 /** 本帧是否由自动行走驱动，供镜头自动跟随。 */
 let autoFollowing = false;
 /** 走进新房间后，等角色停下来再转向下一道门，避免按住方向键时被抢镜头。 */
@@ -4639,10 +4648,12 @@ function clearAutoPathOnly(): void {
   autoIndex = 0;
   autoWalk = false;
   autoFollowing = false;
+  pendingCanvasRescue = null;
 }
 
 function stopAutoWalk(): void {
   clearAutoPathOnly();
+  pendingCanvasRescue = null;
   if (isLesson) {
     pendingLessonSearchPoint = null;
     pendingLessonRescue = null;
@@ -4671,23 +4682,115 @@ function startAutoWalk(
   autoPath = steps;
   autoIndex = 0;
   autoWalk = true;
+  pendingCanvasRescue = null;
   activePathLinkId = preferredLinkId ?? null;
   return true;
 }
 
-/** 画布轻点：地面直接走过去；点到门则走到门后。 */
+/** 画布轻点：地面寻路；居民接近后救援；门/通道复用真实交互。 */
 function handleCanvasPick(ndc: { x: number; y: number }): void {
   if (!stage3d || ended || quizOpen || fadeLock || transitAction || stairWalk) return;
   ensureFloorPlan();
   if (!floorPlan) return;
   const hit = stage3d.pick(ndc);
-  if (!hit || !hit.roomId) return;
+  if (!hit) return;
+  lessonAutoRoute = false;
+  // 点居民时保留同一目标的救援进度；地面/门等新意图直接取消旧动作。
+  if (!hit.residentId) stopSceneActions();
+  else {
+    spraying = false;
+    sprayAccumulator = 0;
+    searchHold = false;
+    searchProgress = null;
+  }
+
+  if (hit.doorLinkId) {
+    const link = roomLinkById(hit.doorLinkId);
+    if (link && (link.a === currentRoom || link.b === currentRoom)) {
+      const activate = (): void => {
+        const roomPlan = floorPlan?.byId[currentRoom];
+        const ports = doorPort(def.building, link);
+        const port = roomPlan && ports
+          ? (link.a === currentRoom ? ports.a : ports.b)
+          : null;
+        const nearDoor = port && roomPlan
+          ? Math.hypot(
+            actor.x - entryPoint(roomPlan, port, 0.7).x,
+            actor.z - entryPoint(roomPlan, port, 0.7).z
+          ) <= 1.25
+          : false;
+        if (link.kind === 'door' && port && nearDoor && !openedLinks.has(link.id)) {
+          openDoor(port);
+          updateInteract();
+          return;
+        }
+        beginAccessApproach(link);
+      };
+      if (isLesson && (link.kind === 'door' || link.kind === 'stair')) {
+        lessonAccessGate(link, activate);
+      } else {
+        activate();
+      }
+    }
+    return;
+  }
+
+  if (hit.residentId) {
+    handleCanvasResident(hit.residentId);
+    return;
+  }
+
+  if (!hit.roomId) return;
   const room = floorPlan.byId[currentRoom];
   if (!room) return;
-  lessonAutoRoute = false;
   stopAutoWalk();
   // 点在楼梯井里也按地面点走过去，梯段高度由 moveOnStairs 接管。
   startAutoWalk(toGlobal(room, { x: actor.x, z: actor.z }), hit.point);
+}
+
+function handleCanvasResident(id: string): void {
+  const resident = activeCrowd()?.residents.find((item) => item.id === id);
+  if (!resident || resident.dead || resident.rescued) return;
+  if (resident.escorted) {
+    stopSceneActions();
+    requestConfirm(id);
+    return;
+  }
+  if (currentRoom !== targetRoom()) {
+    addLog('先进入居民所在房间。', 'danger');
+    return;
+  }
+  if (isLesson && lessonRole === 'firefighter' && (!lessonCornersChecked || !lessonMarked202)) {
+    addLog('先完成 202 角落排查与搜索标记，再牵引被困者。', 'danger');
+    return;
+  }
+
+  const distance = Math.hypot(resident.x - actor.x, resident.z - actor.z);
+  stopAutoWalk();
+  if (distance <= 1.2) {
+    rescueHold = true;
+    rescueProgress = rescueProgress?.id === id ? rescueProgress : null;
+    showCaption('消防员', `正在牵引${residentDisplayName(resident)}，保持位置；移动可中断。`);
+    return;
+  }
+
+  const room = floorPlan?.byId[currentRoom];
+  if (!room) return;
+  rescueHold = false;
+  rescueProgress = null;
+  const localTarget = rescueApproachPoint(actor, resident, 0.95);
+  pendingLessonRescue = null;
+  pendingLessonSearchPoint = null;
+  routeQueue = [];
+  const from = toGlobal(room, { x: actor.x, z: actor.z });
+  const to = toGlobal(room, localTarget);
+  if (!startAutoWalk(from, to)) {
+    pendingCanvasRescue = null;
+    addLog('无法走到这名居民身边，请手动靠近。', 'danger');
+    return;
+  }
+  pendingCanvasRescue = id;
+  showCaption('消防员', `正在靠近${residentDisplayName(resident)}，到位后自动开始牵引。`);
 }
 
 /** 自动行走一帧：返回世界方向，并处理接近门洞时自动开门。 */
@@ -4714,7 +4817,20 @@ function stepAutoWalk(dt: number): { x: number; z: number } | null {
     }
   }
   if (autoIndex >= autoPath.length) {
+    const reachedRescueId = pendingCanvasRescue;
     clearAutoPathOnly();
+    if (reachedRescueId) {
+      const id = reachedRescueId;
+      const resident = activeCrowd()?.residents.find((item) => item.id === id);
+      if (resident && !resident.escorted && !resident.rescued && !resident.dead &&
+          Math.hypot(resident.x - actor.x, resident.z - actor.z) <= 1.45) {
+        rescueHold = true;
+        rescueProgress = null;
+        showCaption('消防员', `已靠近${residentDisplayName(resident)}，开始牵引；移动可中断。`);
+      } else {
+        addLog('已到点击位置，但居民被家具挡住，请再靠近一些。', 'danger');
+      }
+    }
     if (isLesson) {
       lessonRescueUpdate();
       if (pendingTransitLink && !transitAction && !stairWalk) {
@@ -5054,9 +5170,9 @@ function renderWorld(dt: number): void {
       .filter((marker) => marker.roomId === currentRoom)
       .map((marker) => {
         const source = activeCrowd()?.residents.find((item) => item.id === marker.id);
-        return source?.escorted ? null : { x: marker.x, z: marker.z, state: marker.state };
+        return source?.escorted ? null : { id: marker.id, x: marker.x, z: marker.z, state: marker.state };
       })
-      .filter((marker): marker is { x: number; z: number; state: ResidentVisualState } => marker !== null);
+      .filter((marker): marker is { id: string; x: number; z: number; state: ResidentVisualState } => marker !== null);
     ensureFloorPlan();
     stage3d.setProps(
       currentProps().map((prop) => ({ ...prop, used: usedProps.has(prop.id) }))
