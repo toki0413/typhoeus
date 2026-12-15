@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   moveOnStairs,
   nearestStairSurface,
+  isStairExitApproach,
   SHAFT_ANCHOR_X,
   SHAFT_ANCHOR_Z,
   EAST_LANE_X,
@@ -76,6 +77,12 @@ import {
       0
     );
     expect(move.z).toBeGreaterThan(from.z + 0.01);
+  });
+
+  it('南侧平台向房门移动时允许走出踏步边界', () => {
+    expect(isStairExitApproach({ x: 0, z: -2.5 }, { x: 0, z: -3.2 })).toBe(true);
+    expect(isStairExitApproach({ x: -1.2, z: -1.5 }, { x: -1.2, z: -2.2 })).toBe(false);
+    expect(isStairExitApproach({ x: 0, z: -2.5 }, { x: 1.2, z: -1.8 })).toBe(false);
   });
 
   it('楼段之间不能横向跨过去', () => {

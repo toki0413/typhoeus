@@ -350,34 +350,42 @@ try {
     if (prompt.visible) {
       if (profile.hasTouch) await page.tap('#interact');
       else await page.click('#interact');
-      const opened = await page
+      // 新交互在开门后会直接向门内走；课程/旧流程可能仍需要第二次点击。
+      const enteredAfterFirst = await page
+        .waitForFunction(
+          () => (document.getElementById('hud-room')?.textContent ?? '').includes('门厅'),
+          { timeout: 20000 }
+        )
+        .then(() => true)
+        .catch(() => false);
+      const opened = enteredAfterFirst || await page
         .waitForFunction(
           () => (document.getElementById('interact-label')?.textContent ?? '').includes('进入'),
           { timeout: 8000 }
         )
         .then(() => true)
         .catch(() => false);
-      check(profile.name, '开门后提示切换为进入', opened);
+      check(profile.name, '开门后可继续进入', opened);
 
-      if (opened) {
+      if (opened && !enteredAfterFirst) {
         if (profile.hasTouch) await page.tap('#interact');
         else await page.click('#interact');
-        const entered = await page
-          .waitForFunction(
-            () => (document.getElementById('hud-room')?.textContent ?? '').includes('门厅'),
-            { timeout: 20000 }
-          )
-          .then(() => true)
-          .catch(() => false);
-        check(profile.name, '从门口进入门厅', entered);
-        const fadeShows = await page.evaluate(() => window.__fadeShows ?? 0);
-        check(
-          profile.name,
-          '同层进门不触发全黑转场',
-          fadeShows === 0,
-          `${fadeShows} 次`
-        );
       }
+      const entered = enteredAfterFirst || await page
+        .waitForFunction(
+          () => (document.getElementById('hud-room')?.textContent ?? '').includes('门厅'),
+          { timeout: 20000 }
+        )
+        .then(() => true)
+        .catch(() => false);
+      check(profile.name, '从门口进入门厅', entered);
+      const fadeShows = await page.evaluate(() => window.__fadeShows ?? 0);
+      check(
+        profile.name,
+        '同层进门不触发全黑转场',
+        fadeShows === 0,
+        `${fadeShows} 次`
+      );
     }
 
     // 完成一次救援，验证触控/鼠标交互链路。
@@ -401,7 +409,37 @@ try {
       }
     }
     if (!routed) throw new Error('路线按钮连续失效');
-    await page.waitForSelector('#residents [data-rescue]', { timeout: 20000 });
+    // 逐段通行后，每次跨层/换房可能需要重新选择当前路线；持续推进到202。
+    for (let i = 0; i < 30; i += 1) {
+      const canRescue = await page.$('#residents [data-rescue]');
+      if (canRescue) break;
+      const busy = await page.evaluate(() => {
+        const state = window.__ghStage?.lesson?.();
+        return Boolean(state?.autoWalk || state?.stairWalk || state?.transit);
+      });
+      const route = busy ? null : await page.$('#routes [data-route="0"]');
+      if (route) {
+        try {
+          if (profile.hasTouch) await route.tap();
+          else await route.click();
+        } catch {
+          // 面板重绘时下一轮重新查询。
+        }
+      }
+      await page.waitForFunction(
+        () => Boolean(document.querySelector('#residents [data-rescue]') || document.querySelector('#routes [data-route="0"]')),
+        { timeout: 30000 }
+      ).catch(() => undefined);
+      await sleep(2500);
+    }
+    await page.waitForSelector('#residents [data-rescue]', { timeout: 30000 }).catch(async () => {
+      const detail = await page.evaluate(() => ({
+        room: window.__ghStage?.debug().room,
+        state: window.__ghStage?.lesson?.(),
+        log: document.getElementById('log')?.textContent?.slice(0, 500),
+      }));
+      throw new Error(`未能到达救援房间：${JSON.stringify(detail)}`);
+    });
     if (profile.hasTouch) {
       await page
         .waitForFunction(() => document.body.classList.contains('can-move'), {
@@ -450,7 +488,7 @@ try {
     await tapSelector('#residents [data-confirm]');
     await page.waitForFunction(
       () => (document.getElementById('hud-resident')?.textContent ?? '').includes('1/10'),
-      { timeout: 15000 }
+      { timeout: 60000 }
     );
     check(profile.name, '完成一次救援并计入 1/10', true);
 

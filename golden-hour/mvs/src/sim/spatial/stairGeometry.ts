@@ -157,6 +157,16 @@ export function moveOnStairs(
   };
 }
 
+/** 南平台到房门的最后一段属于普通地面，不应被踏步边界夹住。 */
+export function isStairExitApproach(
+  from: { x: number; z: number },
+  to: { x: number; z: number }
+): boolean {
+  return from.z <= FLIGHT_MIN_Z - 0.25
+    && to.z < from.z - 0.01
+    && Math.abs(to.x - from.x) <= Math.max(0.35, Math.abs(to.z - from.z) * 0.6);
+}
+
 /** 进入楼梯间时的默认脚底高度。 */
 export function stairEntryFeetY(floor: number): number {
   return floor * SHAFT_LEVEL_H;

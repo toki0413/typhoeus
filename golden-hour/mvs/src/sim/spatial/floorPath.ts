@@ -24,6 +24,17 @@ export function portPoint(room: RoomPlan, port: DoorPort): Point2 {
   return { x: room.center.x + port.offset, z: room.center.z - halfD };
 }
 
+/** 换房后把路径游标推进到当前房间的第一个节点，禁止回头瞄准旧房门。 */
+export function nextPathIndexForRoom(
+  path: PathStep[],
+  currentIndex: number,
+  roomId: string
+): number {
+  let index = Math.max(0, currentIndex);
+  while (index < path.length && path[index].roomId !== roomId) index += 1;
+  return index;
+}
+
 interface Hop {
   from: RoomPlan;
   port: DoorPort;

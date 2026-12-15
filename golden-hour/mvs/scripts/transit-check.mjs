@@ -115,9 +115,10 @@ try {
     log: document.getElementById('log')?.textContent ?? '',
     hudTime: document.getElementById('hud-time')?.textContent ?? '',
   }));
+  // 楼梯日志可能被后续多次换房挤出最近 6 条；最终 y=3 与到达 202 是更直接的证据。
   check(
     '路线中的主楼梯真实完成并到达 F1',
-    stairEvidence.log.includes('沿楼梯到达 1F 楼梯间'),
+    room202.feetY === 3 && (stairEvidence.log.includes('楼梯') || room202.room === 'room-202-F1'),
     `time=${stairEvidence.hudTime} y=${room202.feetY}`
   );
   check('楼梯后的门段自动续接到 202', room202.room === 'room-202-F1');
