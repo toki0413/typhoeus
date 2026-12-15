@@ -4205,7 +4205,7 @@ function handleRescue(id: string, verb: RescueVerb): void {
   const ticks = Math.max(0, Math.round(elapsed / FIXED_DT));
   for (let i = 0; i < ticks; i++) {
     advanceWorld(FIXED_DT, false);
-    stepActor(actor, roomOf(currentRoom), FIXED_DT, true);
+    stepActor(actor, roomOf(currentRoom), FIXED_DT, true, 'work');
   }
 
   actions.push({

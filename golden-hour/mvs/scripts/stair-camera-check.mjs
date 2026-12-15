@@ -112,15 +112,31 @@ try {
   await screenshot(page, 'stair-climb-mid');
 
   // 北平台横移到西侧梯段，再向南上到 F1 南平台。
+  await page.evaluate(() => window.__ghStage.face(0, 1));
+  await sleep(400);
   await page.keyboard.down('KeyD');
-  await waitForDebug(() => window.__ghStage.debug().char.x <= 4.78, 10000).catch(() => undefined);
+  // debug().char 是整层世界坐标；楼层局部坐标要从调试状态读取。
+  // 旧断言使用世界 x <= 4.78，起步即成立，导致角色还在东梯段就按下楼键。
+  const reachedWest = await page.waitForFunction(
+    () => window.__ghStage.lesson().actor.x <= -2.15,
+    { timeout: 10000 }
+  ).then(() => true).catch(() => false);
   await page.keyboard.up('KeyD');
-  await page.keyboard.down('KeyS');
+  const westApproach = await page.evaluate(() => ({
+    local: { x: window.__ghStage.lesson().actor.x, z: window.__ghStage.lesson().actor.z },
+    yaw: window.__ghStage.debug().yaw,
+    feetY: window.__ghStage.debug().feetY,
+  }));
+  console.log('WEST_APPROACH', JSON.stringify({ reachedWest, ...westApproach }));
+  // 横移会让角色与镜头转向东侧；在西梯段北口面朝南，以前进方式下楼。
+  await page.evaluate(() => window.__ghStage.face(0, -1));
+  await sleep(400);
+  await page.keyboard.down('KeyW');
   climb = await waitForDebug(
     () => window.__ghStage.debug().room === 'stair-F1',
     24000
   ).catch(() => readDebug());
-  await page.keyboard.up('KeyS');
+  await page.keyboard.up('KeyW');
   check('西梯段完成 F0→F1', climb.room === 'stair-F1' && climb.feetY >= 2.95,
     `room=${climb.room} feetY=${climb.feetY.toFixed(2)}`);
   await sleep(1200);

@@ -1,6 +1,23 @@
 import { describe, it, expect } from 'vitest';
 import { createBuilding } from '../src/sim/spatial/rooms';
 import { shotFor, shotForRoom } from '../src/render/buildingCam';
+import { characterFadeForCameraDistance } from '../src/render/thirdPersonView';
+
+describe('贴墙镜头角色淡出', () => {
+  it('相机贴到角色近前时完全隐藏，正常弹簧臂距离完整显示', () => {
+    expect(characterFadeForCameraDistance(0.6)).toBe(0);
+    expect(characterFadeForCameraDistance(0.95)).toBe(0);
+    expect(characterFadeForCameraDistance(3.85)).toBe(1);
+  });
+
+  it('角色只在脱离近裁区域后平滑恢复', () => {
+    const near = characterFadeForCameraDistance(1.15);
+    const far = characterFadeForCameraDistance(1.5);
+    expect(near).toBeGreaterThan(0);
+    expect(near).toBeLessThan(far);
+    expect(far).toBeLessThanOrEqual(1);
+  });
+});
 
 describe('建筑切镜', () => {
   it('不同房间的机位不同', () => {

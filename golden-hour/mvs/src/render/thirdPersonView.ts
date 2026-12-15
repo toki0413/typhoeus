@@ -19,6 +19,12 @@ import { boneDirectionQuaternion, leadGripTarget, leadReachPoint, leadRopeSag, l
  * 只负责画面与输入，不写模拟状态；WebGL 不可用时返回 null，由入口回退到 2D 娃娃屋。
  */
 
+/** 相机被墙体/家具压近时隐藏角色，避免模型在近裁面旁形成半透明遮挡。 */
+export function characterFadeForCameraDistance(distance: number): number {
+  if (!Number.isFinite(distance) || distance <= 1) return 0;
+  return clamp01((distance - 1) / 0.8);
+}
+
 export type ResidentTone =
   | 'calm'
   | 'panic'
@@ -1656,7 +1662,7 @@ export function createThirdPersonStage(
 
     // 镜头离得太近时淡出角色，保证还能看见前方梯段。
     const finalDistance = desired.distanceTo(look);
-    const fadeTarget = clamp((finalDistance - 0.55) / 0.9, 0.1, 1);
+    const fadeTarget = characterFadeForCameraDistance(finalDistance);
     if (snap || !camReady) {
       charFade = fadeTarget;
     } else {

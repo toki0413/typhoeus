@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { createRoom } from '../src/sim/spatial/fields';
 import {
   createActor,
+  actorSpeed,
   moveActor,
   stepActor,
 } from '../src/sim/spatial/actor';
@@ -147,15 +148,32 @@ describe('玩家状态', () => {
     expect(crawl.exposure.smoke).toBeLessThan(low.exposure.smoke);
   });
 
-  it('移动消耗体力，静止恢复', () => {
+  it('普通行走不再持续消耗体力，满体力保持不变', () => {
     const room = createRoom();
     const actor = createActor(0, 0);
-    stepActor(actor, room, 1, true);
-    const afterMove = actor.stamina;
-    expect(afterMove).toBeLessThan(1);
+
+    for (let i = 0; i < 120; i++) stepActor(actor, room, 0.1, true);
+    const afterWalk = actor.stamina;
+    expect(afterWalk).toBe(1);
+    expect(actorSpeed(actor)).toBeCloseTo(1.6, 5);
+  });
+
+  it('静止时仍会恢复体力', () => {
+    const room = createRoom();
+    const actor = createActor(0, 0);
+    actor.stamina = 0.7;
 
     stepActor(actor, room, 1, false);
-    expect(actor.stamina).toBeGreaterThan(afterMove);
+    expect(actor.stamina).toBeCloseTo(0.74, 5);
+  });
+
+  it('救援等高强度作业仍消耗体力', () => {
+    const room = createRoom();
+    const actor = createActor(0, 0);
+
+    stepActor(actor, room, 1, true, 'work');
+    expect(actor.stamina).toBeLessThan(1);
+    expect(actorSpeed(actor)).toBeLessThan(1.6);
   });
 
   it('蒸汽会计入吸入暴露', () => {

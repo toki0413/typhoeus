@@ -66,11 +66,14 @@ export function exposureAt(
   return { smoke: c.smoke + c.steam * 0.5, heat: c.heat };
 }
 
+export type ActorEffort = 'walk' | 'work';
+
 export function stepActor(
   actor: ActorState,
   room: RoomState,
   dt: number,
-  moving: boolean
+  moving: boolean,
+  effort: ActorEffort = 'walk'
 ): void {
   if (!Number.isFinite(dt) || dt <= 0) return;
   if (actor.downed) return;
@@ -93,10 +96,10 @@ export function stepActor(
     actor.exposure.heat + env.heat * profile.heat * heatFactor * dt
   );
 
-  if (moving) {
+  if (moving && effort === 'work') {
     const drain = profile.drain * (1 + actor.load);
     actor.stamina = clamp01(actor.stamina - drain * dt);
-  } else {
+  } else if (!moving) {
     actor.stamina = clamp01(actor.stamina + 0.04 * dt);
   }
 
