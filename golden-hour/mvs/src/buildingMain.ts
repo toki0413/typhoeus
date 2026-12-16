@@ -177,20 +177,30 @@ import {
   type EncounterChoice,
   type LessonEncounter,
 } from './content/lessonEncounters';
-import {
-  evaluateRescueLab,
-  rescueLabGuidance,
-  type RescueLabEvidence,
-} from './app/rescueLab';
-import {
-  checkpointsAfterRescueLabRestore,
-  createRescueLabCheckpoint,
-  createRescueLabPanel,
-  emptyRescueLabCheckpoints,
-  type RescueLabCheckpoint,
-  type RescueLabCheckpointKind,
-  type RescueLabPanelApi,
+import type { RescueLabEvidence } from './app/rescueLab';
+import type {
+  RescueLabFeedbackState,
+  RescueLabFeedbackResident,
+} from './app/rescueLabFeedback';
+import type {
+  RescueLabCheckpoint,
+  RescueLabCheckpointKind,
+  RescueLabCheckpoints,
+  RescueLabPanelApi,
 } from './app/rescueLabPanel';
+
+/** 仅实验模式加载的代码块；普通建筑与课程不下载这些界面和复盘逻辑。 */
+type RescueLabRuntime = typeof import('./app/rescueLabRuntime');
+let labRuntime: RescueLabRuntime | null = null;
+let labRuntimePromise: Promise<RescueLabRuntime> | null = null;
+function loadRescueLabRuntime(): Promise<RescueLabRuntime> {
+  if (labRuntime) return Promise.resolve(labRuntime);
+  labRuntimePromise ??= import('./app/rescueLabRuntime').then((module) => {
+    labRuntime = module;
+    return module;
+  });
+  return labRuntimePromise;
+}
 
 /** 版本、全局错误与匿名运行摘要；只写本地环形缓冲。 */
 const diag = installDiagnostics(window);
@@ -597,10 +607,38 @@ const labEvidence: RescueLabEvidence = {
   secondConfirmAt: null,
 };
 let labElapsed = 0;
-let labCheckpoints = emptyRescueLabCheckpoints();
+let labCheckpoints: RescueLabCheckpoints = { door: null, firstRescue: null, secondRescue: null };
 let labPanel: RescueLabPanelApi | null = null;
 /** 居民列表里的“牵/背”是持续意图：自动走到身边后执行所选动作。 */
 let pendingLabRescue: { id: string; verb: RescueVerb } | null = null;
+/** 上一次 HUD 的危险阶段；null 表示回溯后需重建基线。 */
+let labFeedback: RescueLabFeedbackState | null = null;
+
+function labFeedbackResident(item: ResidentState): RescueLabFeedbackResident {
+  return {
+    id: item.id,
+    displayName: residentDisplayName(item),
+    health: item.health,
+    panic: item.panic,
+    dead: item.dead,
+    rescued: item.rescued,
+    escorted: item.escorted,
+    hidden: item.hidden,
+    discovered: findResident(item, actor),
+    mood: item.mood,
+  };
+}
+
+function resetLabFeedbackBaseline(): void {
+  if (!isRescueLab || !crowd) {
+    labFeedback = null;
+    return;
+  }
+  labFeedback = labRuntime?.createRescueLabFeedbackState(
+    actor.air,
+    crowd.residents.map(labFeedbackResident)
+  ) ?? null;
+}
 
 function isLab202Link(link: RoomLink | null | undefined): boolean {
   return Boolean(
@@ -615,7 +653,8 @@ function lab202Link(): RoomLink | null {
 }
 
 function captureLabCheckpoint(kind: RescueLabCheckpointKind): RescueLabCheckpoint {
-  return createRescueLabCheckpoint(kind, {
+  if (!labRuntime) throw new Error('rescue lab runtime not loaded');
+  return labRuntime.createRescueLabCheckpoint(kind, {
     def,
     director,
     windCursor,
@@ -638,6 +677,10 @@ function captureLabCheckpoint(kind: RescueLabCheckpointKind): RescueLabCheckpoin
 
 function ensureLabDoorCheckpoint(refresh = false): void {
   if (!isRescueLab || (labCheckpoints.door && !refresh)) return;
+  if (!labRuntime) {
+    void loadRescueLabRuntime().then(() => ensureLabDoorCheckpoint(refresh));
+    return;
+  }
   labCheckpoints = { ...labCheckpoints, door: captureLabCheckpoint('door') };
 }
 
@@ -680,10 +723,13 @@ function restoreLabCheckpoint(kind: RescueLabCheckpointKind): void {
   }
 
   // 回到较早分支后，丢弃更晚时间线的节点，避免把旧快照当成当前进度。
-  labCheckpoints = checkpointsAfterRescueLabRestore(labCheckpoints, kind);
+  if (labRuntime) {
+    labCheckpoints = labRuntime.checkpointsAfterRescueLabRestore(labCheckpoints, kind);
+  }
 
   ended = false;
   quizOpen = false;
+  resetLabFeedbackBaseline();
   pendingEncounterLink = null;
   pendingLessonRescue = null;
   pendingLessonSearchPoint = null;
@@ -751,8 +797,8 @@ function restartRescueLab(): void {
 }
 
 function showRescueLabResult(): void {
-  if (!isRescueLab || !crowd) return;
-  const result = evaluateRescueLab({
+  if (!isRescueLab || !crowd || !labRuntime) return;
+  const result = labRuntime.evaluateRescueLab({
     elapsed: labElapsed,
     air: actor.air,
     downed: actor.downed,
@@ -2085,13 +2131,18 @@ const out = createHudView(document);
 const missionHud = createMissionHud(document);
 if (isRescueLab) {
   const actionRoot = document.getElementById('lesson-actions');
-  if (actionRoot) {
-    labPanel = createRescueLabPanel(document, actionRoot, {
-      residentList: out.residents,
-      onRestore: restoreLabCheckpoint,
-      onRestart: restartRescueLab,
-    });
-  }
+  void loadRescueLabRuntime().then((runtime) => {
+    resetLabFeedbackBaseline();
+    if (actionRoot && !labPanel) {
+      labPanel = runtime.createRescueLabPanel(document, actionRoot, {
+        residentList: out.residents,
+        onRestore: restoreLabCheckpoint,
+        onRestart: restartRescueLab,
+      });
+    }
+    ensureLabDoorCheckpoint();
+    updateHud();
+  });
 }
 
 /** 户型下拉：选项来自 LAYOUTS，切换后带查询串重新载入入口。 */
@@ -3123,11 +3174,14 @@ function renderResidents(): void {
       // 已带离的居民只等门口确认；未带离的仍按牵/背处理。
       const atExit =
         Math.hypot(actor.x - ZONE_EXIT.x, actor.z - ZONE_EXIT.z) <= CONFIRM_RADIUS;
+      const labStatus = isRescueLab
+        ? labRuntime?.rescueLabResidentStatus(labFeedbackResident(resident)) ?? null
+        : null;
       const label = resident.escorted
         ? atExit
           ? '待确认'
           : '请先到门口'
-        : RESIDENT_STATE_TEXT[state];
+        : labStatus?.label ?? RESIDENT_STATE_TEXT[state];
       const displayName = residentDisplayName(resident);
       const actions = resident.escorted
         ? `<button data-confirm="${resident.id}" aria-label="${
@@ -3143,9 +3197,9 @@ function renderResidents(): void {
           }>背</button>`;
       return `<div class="resident-row" data-resident-row="${resident.id}">
         <span class="resident-name">${displayName}</span>
-        <span class="resident-meta" data-resident-meta="${resident.id}">${Math.round(
-          resident.health * 100
-        )}% · ${label}</span>
+        <span class="resident-meta" data-resident-meta="${resident.id}"${
+          labStatus ? ` data-tone="${labStatus.tone}"` : ''
+        }>${Math.round(resident.health * 100)}% · ${label}</span>
         <span class="resident-actions">${actions}</span>
       </div>`;
     })
@@ -3197,12 +3251,17 @@ function updateResidentHealth(): void {
     );
     if (!meta) continue;
     const state = residentVisualState(resident);
+    const labStatus = isRescueLab
+      ? labRuntime?.rescueLabResidentStatus(labFeedbackResident(resident)) ?? null
+      : null;
     const label = resident.escorted
       ? atExit
         ? '待确认'
         : '请先到门口'
-      : RESIDENT_STATE_TEXT[state];
+      : labStatus?.label ?? RESIDENT_STATE_TEXT[state];
     meta.textContent = `${Math.round(resident.health * 100)}% · ${label}`;
+    if (labStatus) meta.dataset.tone = labStatus.tone;
+    else delete meta.dataset.tone;
     const confirm = out.residents.querySelector<HTMLButtonElement>(
       `[data-confirm="${resident.id}"]`
     );
@@ -4558,10 +4617,10 @@ function handleRescue(id: string, verb: RescueVerb): void {
   const t0 = crowdNow.t;
   // 实验节点必须落在动作前；失败的校验不会提交快照。
   const targetBeforeAction = crowdNow.residents.find((resident) => resident.id === id);
-  const pendingFirstLab = isRescueLab && !labCheckpoints.firstRescue
+  const pendingFirstLab = isRescueLab && labRuntime && !labCheckpoints.firstRescue
     ? captureLabCheckpoint('firstRescue')
     : null;
-  const pendingSecondLab = isRescueLab &&
+  const pendingSecondLab = isRescueLab && labRuntime &&
       labCheckpoints.firstRescue !== null &&
       !labCheckpoints.secondRescue &&
       targetBeforeAction &&
@@ -4697,7 +4756,7 @@ function handleConfirm(id: string): void {
       }
       // “第二次救援前”是第一次交接完成后的决策点；快照里不能留下
       // 已计入 rescued 却仍处于 escorted 的中间态。
-      if (!labCheckpoints.secondRescue) {
+      if (!labCheckpoints.secondRescue && labRuntime) {
         labCheckpoints = { ...labCheckpoints, secondRescue: captureLabCheckpoint('secondRescue') };
       }
       showCaption('消防员', `${displayName} 已在 202 门口完成交接。`);
@@ -4779,9 +4838,17 @@ function updateHud(): void {
     timeSeconds: isRescueLab ? labElapsed : roomOf(targetRoom()).t,
   });
   renderMission();
-  if (isRescueLab && crowd) {
+  if (isRescueLab && crowd && labRuntime) {
+    const feedbackResidents = crowd.residents.map(labFeedbackResident);
+    const feedback = labRuntime.diffRescueLabFeedback(labFeedback, actor.air, feedbackResidents);
+    labFeedback = feedback.state;
+    for (const event of feedback.events) {
+      addLog(event.text, event.tone === 'danger' ? 'danger' : 'info');
+      audio.cue(event.sound);
+    }
     labPanel?.update({
-      guidance: rescueLabGuidance(currentRoom, crowd.residents, labEvidence),
+      guidance: labRuntime.rescueLabGuidance(currentRoom, crowd.residents, labEvidence),
+      warning: labRuntime.rescueLabCurrentWarning(feedbackResidents, actor.air),
     });
   }
   if (isLesson && !smokeTrainingMode) renderLessonActions();

@@ -92,8 +92,18 @@ describe('救援实验结局面板', () => {
       onRestore: vi.fn(),
       onRestart: vi.fn(),
     });
-    panel.update({ guidance: '靠近门口' });
+    panel.update({
+      guidance: '靠近门口',
+      warning: { tone: 'danger', text: '被困者 A 已昏迷，只能背负。' },
+    });
     expect(root.textContent).toContain('靠近门口');
+    const warning = root.querySelector<HTMLElement>('[data-rescue-lab-warning]')!;
+    expect(warning.hidden).toBe(false);
+    expect(warning.textContent).toContain('只能背负');
+    expect(warning.classList.contains('danger')).toBe(true);
+    panel.update({ guidance: '继续' });
+    expect(warning.hidden).toBe(true);
+    expect(warning.textContent).toBe('');
     expect(root.querySelector('[data-lab-checkpoint]')).toBeNull();
     expect(root.contains(residents)).toBe(true);
     expect(document.body.classList.contains('rescue-lab-mode')).toBe(true);

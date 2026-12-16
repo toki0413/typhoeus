@@ -1,0 +1,25 @@
+/** 救援实验的按需加载边界；建筑主包只保留类型与极薄调用。 */
+export { evaluateRescueLab, rescueLabGuidance } from './rescueLab';
+export {
+  createRescueLabFeedbackState,
+  diffRescueLabFeedback,
+  rescueLabCurrentWarning,
+  rescueLabResidentStatus,
+} from './rescueLabFeedback';
+export {
+  checkpointsAfterRescueLabRestore,
+  createRescueLabCheckpoint,
+  createRescueLabPanel,
+  emptyRescueLabCheckpoints,
+} from './rescueLabPanel';
+export type { RescueLabEvidence } from './rescueLab';
+export type {
+  RescueLabFeedbackState,
+  RescueLabFeedbackResident,
+} from './rescueLabFeedback';
+export type {
+  RescueLabCheckpoint,
+  RescueLabCheckpointKind,
+  RescueLabCheckpoints,
+  RescueLabPanelApi,
+} from './rescueLabPanel';

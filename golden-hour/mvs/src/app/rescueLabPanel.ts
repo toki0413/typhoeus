@@ -7,6 +7,7 @@ import type { CarryLoadout } from '../sim/interaction/tools';
 import type { ScenarioDefinition } from '../sim/spatial/scene';
 import type { SearchProgress } from './sceneActions';
 import type { RescueLabEvidence, RescueLabResult } from './rescueLab';
+import type { RescueLabWarning } from './rescueLabFeedback';
 
 export type RescueLabCheckpointKind = 'door' | 'firstRescue' | 'secondRescue';
 
@@ -80,6 +81,7 @@ export interface RescueLabPanelOptions {
 
 export interface RescueLabPanelUpdate {
   guidance: string;
+  warning?: RescueLabWarning | null;
 }
 
 export interface RescueLabPanelApi {
@@ -130,6 +132,13 @@ function ensureStyles(doc: Document): void {
     .rescue-lab-topline .rescue-lab-restart { width: auto; min-width: 82px; min-height: 30px; flex: 0 0 auto; padding: 4px 9px; text-align: center; border: 1px solid #303842; border-radius: 7px; background: transparent; color: #aeb6bf; font: 10px/1.2 var(--sans, sans-serif); cursor: pointer; }
     .rescue-lab-restart:hover { border-color: #e5b567; color: #e5b567; }
     .rescue-lab-guide { margin: 0; color: var(--accent, #e5b567); font: 12px/1.65 var(--sans, sans-serif); }
+    .rescue-lab-warning { display: none; margin: 7px 0 0; padding: 7px 9px; border-left: 2px solid #e5b567; border-radius: 5px; background: rgba(229,181,103,.08); color: #efd39b; font: 12px/1.55 var(--sans, sans-serif); }
+    .rescue-lab-warning.show { display: block; }
+    .rescue-lab-warning.danger { border-left-color: #e06a4a; background: rgba(224,106,74,.1); color: #f2c0b2; }
+    .rescue-lab-warning.info { border-left-color: #72a7d8; color: #bcd5eb; }
+    #residents .resident-meta[data-tone="danger"] { color: #f0a08c; }
+    #residents .resident-meta[data-tone="warn"] { color: #e5b567; }
+    #residents .resident-meta[data-tone="good"] { color: #8bd0ac; }
     .rescue-lab-checkpoints { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; }
     .rescue-lab-checkpoints button { min-width: 0; padding: 7px 5px; border: 1px solid var(--panel-border, #303842); border-radius: 7px; background: rgba(255,255,255,.035); color: var(--ink, #e9e4da); font: 10px/1.35 var(--sans, sans-serif); cursor: pointer; }
     .rescue-lab-checkpoints button:disabled { opacity: .38; cursor: default; }
@@ -238,6 +247,7 @@ export function createRescueLabPanel(
       <button type="button" class="rescue-lab-restart" data-lab-restart>重开本局</button>
     </div>
     <p class="rescue-lab-guide" data-rescue-lab-guide></p>
+    <p class="rescue-lab-warning" data-rescue-lab-warning role="status" aria-live="polite" hidden></p>
     <div data-rescue-lab-residents></div>
   `;
   root.querySelector('[data-lab-restart]')?.addEventListener('click', options.onRestart);
@@ -246,6 +256,7 @@ export function createRescueLabPanel(
   options.residentList.hidden = false;
 
   const guide = root.querySelector<HTMLElement>('[data-rescue-lab-guide]')!;
+  const warning = root.querySelector<HTMLElement>('[data-rescue-lab-warning]')!;
 
   const outcome = doc.createElement('section');
   outcome.id = 'rescue-lab-outcome';
@@ -258,6 +269,12 @@ export function createRescueLabPanel(
   return {
     update(state) {
       guide.textContent = state.guidance;
+      const nextWarning = state.warning ?? null;
+      warning.textContent = nextWarning?.text ?? '';
+      warning.hidden = !nextWarning;
+      warning.classList.toggle('show', Boolean(nextWarning));
+      warning.classList.toggle('danger', nextWarning?.tone === 'danger');
+      warning.classList.toggle('info', nextWarning?.tone === 'info');
     },
     showResult(result, evidence, elapsed, air, checkpoints) {
       const review = rescueLabReviewItems(result, evidence);

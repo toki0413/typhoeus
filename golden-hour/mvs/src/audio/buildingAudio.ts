@@ -5,7 +5,7 @@ import type { Stance } from '../sim/spatial/actor';
  * 只做氛围与反馈，不参与模拟；首次用户手势后才创建 AudioContext。
  */
 
-export type BuildingCue = 'door' | 'stair' | 'lock' | 'use';
+export type BuildingCue = 'door' | 'stair' | 'lock' | 'use' | 'knock' | 'alarm';
 
 export interface BuildingAudioInput {
   /** 答题、结算或黑场时静音，避免背景声继续。 */
@@ -232,6 +232,16 @@ export function createBuildingAudio(
       } else if (kind === 'use') {
         tone(420, 620, 0.16, 0.09, 'triangle');
         burst(0.1, 0.07, 'bandpass', 1400, 0.8);
+      } else if (kind === 'knock') {
+        burst(0.11, 0.16, 'lowpass', 420, 1.4);
+        window.setTimeout(() => {
+          if (!disposed && !muted) burst(0.09, 0.11, 'lowpass', 360, 1.2);
+        }, 190);
+      } else if (kind === 'alarm') {
+        tone(880, 880, 0.11, 0.055, 'square');
+        window.setTimeout(() => {
+          if (!disposed && !muted) tone(660, 660, 0.16, 0.05, 'square');
+        }, 150);
       } else {
         tone(96, 70, 0.14, 0.12, 'square');
       }
