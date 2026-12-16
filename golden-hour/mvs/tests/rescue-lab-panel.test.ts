@@ -1,0 +1,110 @@
+// @vitest-environment jsdom
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { evaluateRescueLab, type RescueLabEvidence } from '../src/app/rescueLab';
+import {
+  canRestoreRescueLabCheckpoint,
+  createRescueLabPanel,
+  emptyRescueLabCheckpoints,
+  formatRescueLabTime,
+  rescueLabReviewItems,
+} from '../src/app/rescueLabPanel';
+
+const evidence: RescueLabEvidence = {
+  doorOpened: true,
+  lowStanceSeconds: 4,
+  searchCount: 1,
+  firstConfirmAt: 30,
+  secondConfirmAt: null,
+};
+
+beforeEach(() => {
+  document.body.innerHTML = '<div id="root"></div><div id="residents"></div>';
+  document.head.innerHTML = '';
+});
+
+describe('救援实验结局面板', () => {
+  it('时间使用模拟秒格式化，复盘固定四项且来自证据', () => {
+    expect(formatRescueLabTime(65.4)).toBe('1 分 5 秒');
+    expect(formatRescueLabTime(0)).toBe('0 秒');
+    const result = evaluateRescueLab({
+      elapsed: 65.4,
+      air: 0.42,
+      downed: false,
+      residents: [
+        { id: 'a', health: 1, dead: false, rescued: true, escorted: false, hidden: false },
+        { id: 'b', health: 1, dead: false, rescued: false, escorted: false, hidden: false },
+      ],
+      evidence,
+    });
+    const items = rescueLabReviewItems(result, evidence);
+    expect(items).toHaveLength(4);
+    expect(items.some((item) => item.title.includes('空气：剩余 42%'))).toBe(true);
+    expect(items.some((item) => item.title.includes('低姿通过：4 秒'))).toBe(true);
+    expect(items.some((item) => item.title.includes('完成 1 个'))).toBe(true);
+    expect(items.some((item) => item.title.includes('救援：完成一次门口交接'))).toBe(true);
+  });
+
+  it('显示救出/失去/等待、空气与三个回溯按钮，并按节点禁用', () => {
+    const root = document.getElementById('root')!;
+    const residents = document.getElementById('residents')!;
+    const onRestore = vi.fn();
+    const onRestart = vi.fn();
+    const panel = createRescueLabPanel(document, root, {
+      residentList: residents,
+      onRestore,
+      onRestart,
+    });
+    const checkpoints = emptyRescueLabCheckpoints();
+    const result = evaluateRescueLab({
+      elapsed: 80,
+      air: 0.2,
+      downed: false,
+      residents: [
+        { id: 'a', health: 1, dead: false, rescued: true, escorted: false, hidden: false },
+        { id: 'b', health: 0, dead: true, rescued: false, escorted: false, hidden: false },
+      ],
+      evidence,
+    });
+    panel.showResult(result, evidence, 80, 0.2, checkpoints);
+    const outcome = document.getElementById('rescue-lab-outcome')!;
+    expect(outcome.textContent).toContain('救出 1');
+    expect(outcome.textContent).toContain('失去 1');
+    expect(outcome.textContent).toContain('等待 0');
+    expect(outcome.textContent).toContain('剩余空气 20%');
+    const first = outcome.querySelector<HTMLButtonElement>('[data-lab-result-checkpoint="firstRescue"]')!;
+    const second = outcome.querySelector<HTMLButtonElement>('[data-lab-result-checkpoint="secondRescue"]')!;
+    expect(first.disabled).toBe(true);
+    expect(second.disabled).toBe(true);
+    const door = outcome.querySelector<HTMLButtonElement>('[data-lab-result-checkpoint="door"]')!;
+    door.click();
+    expect(onRestore).toHaveBeenCalledWith('door');
+    outcome.querySelector<HTMLButtonElement>('[data-lab-result-restart]')!.click();
+    expect(onRestart).toHaveBeenCalledTimes(1);
+    panel.hideResult();
+    expect(outcome.hidden).toBe(true);
+  });
+
+  it('进行中只渲染引导和居民列表，不显示旧路线或常驻回溯按钮', () => {
+    const root = document.getElementById('root')!;
+    const residents = document.getElementById('residents')!;
+    const panel = createRescueLabPanel(document, root, {
+      residentList: residents,
+      onRestore: vi.fn(),
+      onRestart: vi.fn(),
+    });
+    panel.update({ guidance: '靠近门口' });
+    expect(root.textContent).toContain('靠近门口');
+    expect(root.querySelector('[data-lab-checkpoint]')).toBeNull();
+    expect(root.contains(residents)).toBe(true);
+    expect(document.body.classList.contains('rescue-lab-mode')).toBe(true);
+  });
+});
+
+describe('救援实验检查点可用性', () => {
+  it('door 始终允许尝试，first/second 只有建立后可用', () => {
+    const points = emptyRescueLabCheckpoints();
+    expect(canRestoreRescueLabCheckpoint(points, 'door')).toBe(true);
+    expect(canRestoreRescueLabCheckpoint(points, 'firstRescue')).toBe(false);
+    expect(canRestoreRescueLabCheckpoint(points, 'secondRescue')).toBe(false);
+  });
+});

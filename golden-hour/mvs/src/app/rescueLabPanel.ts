@@ -1,0 +1,296 @@
+/** 202 实验的检查点快照、右侧引导与独立结局层。 */
+
+import type { ActorState } from '../sim/spatial/actor';
+import type { CrowdState } from '../sim/agents/crowd';
+import type { DirectorState } from '../sim/events/director';
+import type { CarryLoadout } from '../sim/interaction/tools';
+import type { ScenarioDefinition } from '../sim/spatial/scene';
+import type { SearchProgress } from './sceneActions';
+import type { RescueLabEvidence, RescueLabResult } from './rescueLab';
+
+export type RescueLabCheckpointKind = 'door' | 'firstRescue' | 'secondRescue';
+
+export interface RescueLabSearchState {
+  searchedPointIds: string[];
+  /** 保存中断时的进度；恢复入口会按设计清空当前持续搜索。 */
+  progress: SearchProgress | null;
+}
+
+export interface RescueLabCheckpoint {
+  version: 1;
+  kind: RescueLabCheckpointKind;
+  def: ScenarioDefinition;
+  director: DirectorState;
+  /** 固定风向日程游标，恢复后不会漏触发或重复触发。 */
+  windCursor: number;
+  actor: ActorState;
+  crowd: CrowdState;
+  openedLinks: string[];
+  currentRoom: string;
+  position: { x: number; z: number };
+  elapsed: number;
+  evidence: RescueLabEvidence;
+  loadout: CarryLoadout;
+  usedPropIds: string[];
+  walkedLinkIds: string[];
+  search: RescueLabSearchState;
+}
+
+export type RescueLabCheckpoints = Record<RescueLabCheckpointKind, RescueLabCheckpoint | null>;
+export type RescueLabCheckpointInput = Omit<RescueLabCheckpoint, 'version' | 'kind'>;
+
+export function emptyRescueLabCheckpoints(): RescueLabCheckpoints {
+  return { door: null, firstRescue: null, secondRescue: null };
+}
+
+/** door 由开局快照保证始终可用；其余节点建立后才可点击。 */
+export function canRestoreRescueLabCheckpoint(
+  checkpoints: RescueLabCheckpoints,
+  kind: RescueLabCheckpointKind
+): boolean {
+  return kind === 'door' || checkpoints[kind] !== null;
+}
+
+/**
+ * 回溯会放弃当前分支上更晚的节点。否则“第二次救援前”可能恢复到
+ * 上一条时间线里的居民、空气和门状态；当前恢复的节点本身保留，便于反复比较。
+ */
+export function checkpointsAfterRescueLabRestore(
+  checkpoints: RescueLabCheckpoints,
+  kind: RescueLabCheckpointKind
+): RescueLabCheckpoints {
+  if (kind === 'door') return { ...checkpoints, firstRescue: null, secondRescue: null };
+  if (kind === 'firstRescue') return { ...checkpoints, secondRescue: null };
+  return checkpoints;
+}
+
+/** 在动作发生前拍快照；调用方决定提交到哪个节点。 */
+export function createRescueLabCheckpoint(
+  kind: RescueLabCheckpointKind,
+  input: RescueLabCheckpointInput
+): RescueLabCheckpoint {
+  return { version: 1, kind, ...structuredClone(input) };
+}
+
+export interface RescueLabPanelOptions {
+  residentList: HTMLElement;
+  onRestore: (kind: RescueLabCheckpointKind) => void;
+  onRestart: () => void;
+}
+
+export interface RescueLabPanelUpdate {
+  guidance: string;
+}
+
+export interface RescueLabPanelApi {
+  update: (state: RescueLabPanelUpdate) => void;
+  showResult: (
+    result: RescueLabResult,
+    evidence: RescueLabEvidence,
+    elapsed: number,
+    air: number,
+    checkpoints: RescueLabCheckpoints
+  ) => void;
+  hideResult: () => void;
+}
+
+const STYLE_ID = 'rescue-lab-panel-style';
+
+function ensureStyles(doc: Document): void {
+  if (doc.getElementById(STYLE_ID)) return;
+  const style = doc.createElement('style');
+  style.id = STYLE_ID;
+  style.textContent = `
+    body.rescue-lab-mode .panel-tabs,
+    body.rescue-lab-mode [data-panel="objectives"],
+    body.rescue-lab-mode [data-panel="tools"],
+    body.rescue-lab-mode [data-panel="routes"] > h2,
+    body.rescue-lab-mode #routes,
+    body.rescue-lab-mode .flow-help,
+    body.rescue-lab-mode #zones,
+    body.rescue-lab-mode #hint,
+    body.rescue-lab-mode #save-btn,
+    body.rescue-lab-mode #continue-btn,
+    body.rescue-lab-mode #daily-link,
+    body.rescue-lab-mode #single-link,
+    body.rescue-lab-mode #mission-select,
+    body.rescue-lab-mode #layout-select,
+    body.rescue-lab-mode #rescue-lab-entry,
+    body.rescue-lab-mode .hud-field:has(#mission-select),
+    body.rescue-lab-mode .hud-field:has(#layout-select),
+    body.rescue-lab-mode #hud-wind,
+    body.rescue-lab-mode .telemetry > div:has(#hud-wind),
+    body.rescue-lab-mode #routes-panel .mission-summary,
+    body.rescue-lab-mode #routes-panel .telemetry,
+    body.rescue-lab-mode #routes-panel .actions,
+    body.rescue-lab-mode #routes-panel .scene-link { display: none !important; }
+    body.rescue-lab-mode #lesson-actions { display: grid; gap: 9px; }
+    .rescue-lab-topline { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 5px; }
+    .rescue-lab-topline > span { color: #7f8790; white-space: nowrap; font: 10px/1.3 var(--mono, monospace); letter-spacing: .08em; }
+    .rescue-lab-topline .rescue-lab-restart { width: auto; min-width: 82px; min-height: 30px; flex: 0 0 auto; padding: 4px 9px; text-align: center; border: 1px solid #303842; border-radius: 7px; background: transparent; color: #aeb6bf; font: 10px/1.2 var(--sans, sans-serif); cursor: pointer; }
+    .rescue-lab-restart:hover { border-color: #e5b567; color: #e5b567; }
+    .rescue-lab-guide { margin: 0; color: var(--accent, #e5b567); font: 12px/1.65 var(--sans, sans-serif); }
+    .rescue-lab-checkpoints { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; }
+    .rescue-lab-checkpoints button { min-width: 0; padding: 7px 5px; border: 1px solid var(--panel-border, #303842); border-radius: 7px; background: rgba(255,255,255,.035); color: var(--ink, #e9e4da); font: 10px/1.35 var(--sans, sans-serif); cursor: pointer; }
+    .rescue-lab-checkpoints button:disabled { opacity: .38; cursor: default; }
+    .rescue-lab-checkpoints button:not(:disabled):hover { border-color: var(--accent, #e5b567); color: var(--accent, #e5b567); }
+    #rescue-lab-outcome { position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; padding: 18px; background: rgba(5,7,9,.78); backdrop-filter: blur(6px); }
+    #rescue-lab-outcome[hidden] { display: none !important; }
+    #rescue-lab-outcome .rescue-lab-card { width: min(590px, 94vw); max-height: 90vh; overflow-y: auto; padding: 22px 24px; border: 1px solid rgba(229,181,103,.38); border-radius: 16px; background: #11171d; color: #e9e4da; box-shadow: 0 24px 80px rgba(0,0,0,.5); }
+    #rescue-lab-outcome h2 { margin: 5px 0 8px; font-size: 21px; line-height: 1.35; }
+    #rescue-lab-outcome .rescue-lab-kicker { margin: 0; color: #e5b567; font: 11px/1.4 monospace; letter-spacing: .08em; }
+    #rescue-lab-outcome .rescue-lab-summary { margin: 0 0 10px; color: #aeb6bf; font: 13px/1.7 sans-serif; }
+    #rescue-lab-outcome .rescue-lab-stats { margin: 0 0 15px; padding: 9px 11px; border: 1px solid #303842; border-radius: 9px; color: #e5b567; font: 12px/1.6 monospace; }
+    #rescue-lab-outcome ol { display: grid; gap: 9px; margin: 0 0 18px; padding: 0; list-style: none; text-align: left; }
+    #rescue-lab-outcome li { padding: 9px 11px; border-left: 2px solid #65717d; background: rgba(255,255,255,.035); }
+    #rescue-lab-outcome li.good { border-left-color: #6fbf9a; }
+    #rescue-lab-outcome li.warn { border-left-color: #e5b567; }
+    #rescue-lab-outcome li.danger { border-left-color: #e06a4a; }
+    #rescue-lab-outcome li.info { border-left-color: #72a7d8; }
+    #rescue-lab-outcome li b { display: block; margin-bottom: 3px; font-size: 12px; }
+    #rescue-lab-outcome li p { margin: 0; color: #aeb6bf; font: 12px/1.65 sans-serif; }
+    #rescue-lab-outcome .rescue-lab-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; }
+    #rescue-lab-outcome .rescue-lab-actions button { min-height: 40px; padding: 9px 13px; border: 1px solid #65717d; border-radius: 9px; background: rgba(255,255,255,.05); color: #e9e4da; font: 12px/1.3 sans-serif; cursor: pointer; }
+    #rescue-lab-outcome .rescue-lab-actions button.primary { border-color: #e5b567; color: #e5b567; background: rgba(229,181,103,.1); }
+    #rescue-lab-outcome .rescue-lab-actions button:disabled { opacity: .35; cursor: default; }
+    @media (min-width: 901px) {
+      body.rescue-lab-mode #routes-panel { top: 84px; bottom: 12px; width: 340px; }
+      body.rescue-lab-mode #lesson-actions { align-content: start; }
+    }
+    @media (max-width: 900px) {
+      body.rescue-lab-mode #routes-panel { top: auto; left: 8px; right: 8px; bottom: 8px; width: auto; max-height: 40vh; overflow-y: auto; padding: 10px 12px; }
+      body.rescue-lab-mode #building-canvas { top: 116px; left: 0; width: 100vw; height: calc(100dvh - 124px); }
+    }
+    @media (max-width: 640px) {
+      body.rescue-lab-mode #meters { top: 6px; left: 6px; right: 6px; padding: 8px 10px; }
+      body.rescue-lab-mode #building-canvas { top: 164px; height: calc(100dvh - 164px); }
+      body.rescue-lab-mode #routes-panel { left: 0; right: 0; bottom: 0; max-height: 38dvh; padding: 9px 12px calc(9px + env(safe-area-inset-bottom)); border-radius: 15px 15px 0 0; }
+      body.rescue-lab-mode #routes-panel [data-panel="routes"] { overflow: visible; }
+      body.rescue-lab-mode #lesson-actions { gap: 6px; }
+      .rescue-lab-topline { margin-bottom: 2px; }
+      .rescue-lab-guide { font-size: 12px; line-height: 1.5; }
+      body.rescue-lab-mode #residents .resident-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 3px 8px; margin-bottom: 5px; padding: 7px 9px; }
+      body.rescue-lab-mode #residents .resident-name { font-size: 12px; }
+      body.rescue-lab-mode #residents .resident-meta { grid-column: 1; font-size: 10px; }
+      body.rescue-lab-mode #residents .resident-actions { grid-column: 2; grid-row: 1 / span 2; align-self: center; }
+      body.rescue-lab-mode #residents button { min-width: 46px; min-height: 40px; padding: 6px 10px; font-size: 12px; }
+      body.rescue-lab-mode #residents p.hint { margin: 4px 0 0; padding: 7px 9px; font-size: 11px; line-height: 1.45; }
+      body.rescue-lab-mode #residents:has(.resident-row) p.hint { display: none; }
+      /* 实验的下一步已写进底部引导卡，电影字幕不再压住方向键。 */
+      body.rescue-lab-mode #cinema-caption { display: none; }
+      body.rescue-lab-mode #move-pad { bottom: calc(var(--rescue-lab-dock-clearance, 170px) - 8px); }
+      body.rescue-lab-mode #interact,
+      body.rescue-lab-mode #scene-rescue { left: 12px; right: auto; bottom: calc(var(--rescue-lab-dock-clearance, 170px) + 104px); min-height: 42px; max-width: calc(100vw - 24px); transform: none; white-space: normal; }
+      body.rescue-lab-mode #scene-spray { bottom: calc(var(--rescue-lab-dock-clearance, 170px) + 4px); }
+      body.rescue-lab-mode #scene-tool { bottom: calc(var(--rescue-lab-dock-clearance, 170px) + 80px); }
+      #rescue-lab-outcome { padding: 10px; }
+      #rescue-lab-outcome .rescue-lab-card { max-height: 94dvh; padding: 17px; }
+      #rescue-lab-outcome h2 { font-size: 18px; }
+      #rescue-lab-outcome .rescue-lab-actions { display: grid; grid-template-columns: 1fr 1fr; }
+      #rescue-lab-outcome .rescue-lab-actions button { min-height: 44px; }
+      #rescue-lab-outcome .rescue-lab-actions .primary { grid-column: 1 / -1; }
+      .rescue-lab-checkpoints { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 380px) {
+      body.rescue-lab-mode #meters .hud-stats { gap: 4px 6px; }
+      body.rescue-lab-mode .rescue-lab-guide { font-size: 11px; }
+    }
+  `;
+  doc.head.appendChild(style);
+}
+
+export function formatRescueLabTime(seconds: number): string {
+  const safe = Number.isFinite(seconds) ? Math.max(0, seconds) : 0;
+  const total = Math.round(safe);
+  const minutes = Math.floor(total / 60);
+  const remainder = total % 60;
+  return minutes > 0 ? `${minutes} 分 ${remainder} 秒` : `${remainder} 秒`;
+}
+
+/** evaluateRescueLab 在零成功交接时只有三条；补一条真实的开门/交接事实。 */
+export function rescueLabReviewItems(
+  result: RescueLabResult,
+  evidence: RescueLabEvidence
+): Array<{ title: string; body: string; tone: 'good' | 'warn' | 'danger' | 'info' }> {
+  const items = result.review.map((item) => ({ ...item }));
+  if (items.length < 4) {
+    const body = evidence.doorOpened
+      ? evidence.firstConfirmAt === null
+        ? '202 门已经打开，但还没有完成门口交接。进入、搜索和牵引都不是终点；把已带出的人送到门口，才会计入救出。'
+        : '202 门已打开，且已有居民完成门口交接。回溯到第一次或第二次决定前，可以比较搜索顺序、等待时间与撤离选择。'
+      : '本局尚未打开 202 房门。房门是进入与形成救援决策的节点；回到开门前，可以重新观察烟气并选择进入时机。';
+    items.push({ title: '开门与交接：按实际通行记录', body, tone: 'info' });
+  }
+  return items.slice(0, 4);
+}
+
+export function createRescueLabPanel(
+  doc: Document,
+  root: HTMLElement,
+  options: RescueLabPanelOptions
+): RescueLabPanelApi {
+  ensureStyles(doc);
+  doc.body.classList.add('rescue-lab-mode');
+  root.hidden = false;
+  root.innerHTML = `
+    <div class="rescue-lab-topline">
+      <span>202 现场 · 自由救援</span>
+      <button type="button" class="rescue-lab-restart" data-lab-restart>重开本局</button>
+    </div>
+    <p class="rescue-lab-guide" data-rescue-lab-guide></p>
+    <div data-rescue-lab-residents></div>
+  `;
+  root.querySelector('[data-lab-restart]')?.addEventListener('click', options.onRestart);
+  const residentSlot = root.querySelector<HTMLElement>('[data-rescue-lab-residents]')!;
+  residentSlot.appendChild(options.residentList);
+  options.residentList.hidden = false;
+
+  const guide = root.querySelector<HTMLElement>('[data-rescue-lab-guide]')!;
+
+  const outcome = doc.createElement('section');
+  outcome.id = 'rescue-lab-outcome';
+  outcome.setAttribute('role', 'dialog');
+  outcome.setAttribute('aria-modal', 'true');
+  outcome.setAttribute('aria-labelledby', 'rescue-lab-outcome-title');
+  outcome.hidden = true;
+  doc.body.appendChild(outcome);
+
+  return {
+    update(state) {
+      guide.textContent = state.guidance;
+    },
+    showResult(result, evidence, elapsed, air, checkpoints) {
+      const review = rescueLabReviewItems(result, evidence);
+      outcome.innerHTML = `
+        <div class="rescue-lab-card">
+          <p class="rescue-lab-kicker">202 救援实验 · 本局记录</p>
+          <h2 id="rescue-lab-outcome-title">${result.title}</h2>
+          <p class="rescue-lab-summary">${result.summary}</p>
+          <p class="rescue-lab-stats">救出 ${result.rescued} · 失去 ${result.lost} · 等待 ${result.waiting}<br>用时 ${formatRescueLabTime(elapsed)} · 剩余空气 ${Math.round(air * 100)}%</p>
+          <ol>${review.map((item) => `
+            <li class="${item.tone}"><b>${item.title}</b><p>${item.body}</p></li>
+          `).join('')}</ol>
+          <div class="rescue-lab-actions">
+            <button type="button" class="primary" data-lab-result-restart>重新开始</button>
+            <button type="button" data-lab-result-checkpoint="door">回到开门前</button>
+            <button type="button" data-lab-result-checkpoint="firstRescue"${checkpoints.firstRescue ? '' : ' disabled'}>回到第一次救援前</button>
+            <button type="button" data-lab-result-checkpoint="secondRescue"${checkpoints.secondRescue ? '' : ' disabled'}>回到第二次救援前</button>
+          </div>
+        </div>
+      `;
+      outcome.hidden = false;
+      outcome.querySelector('[data-lab-result-restart]')?.addEventListener('click', options.onRestart);
+      outcome.querySelectorAll<HTMLButtonElement>('[data-lab-result-checkpoint]').forEach((button) => {
+        button.addEventListener('click', () => {
+          const kind = button.dataset.labResultCheckpoint as RescueLabCheckpointKind;
+          if (!button.disabled) options.onRestore(kind);
+        });
+      });
+      outcome.querySelector<HTMLButtonElement>('[data-lab-result-restart]')?.focus({ preventScroll: true });
+    },
+    hideResult() {
+      outcome.hidden = true;
+      outcome.innerHTML = '';
+    },
+  };
+}

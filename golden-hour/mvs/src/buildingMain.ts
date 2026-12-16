@@ -12,6 +12,7 @@ import {
   createCrowd,
   escortResident,
   rescueResident,
+  RESCUE_REACH,
   stepCrowd,
   ZONE_EXIT,
   CONFIRM_RADIUS,
@@ -37,7 +38,7 @@ import { MISSIONS, missionById, type MissionContext } from './content/missions';
 import type { LearningAudience } from './content/learning';
 import { buildingToolActions, type BuildingToolAction } from './app/buildingTools';
 import { runPhase, zoneLabel, zoneStatuses } from './app/zonePlan';
-import { isUnlocked, loadProgress, recordRun, saveProgress } from './app/progress';
+import { emptyProgress, isUnlocked, loadProgress, recordRun, saveProgress } from './app/progress';
 import {
   createSave,
   deserializeSave,
@@ -176,6 +177,20 @@ import {
   type EncounterChoice,
   type LessonEncounter,
 } from './content/lessonEncounters';
+import {
+  evaluateRescueLab,
+  rescueLabGuidance,
+  type RescueLabEvidence,
+} from './app/rescueLab';
+import {
+  checkpointsAfterRescueLabRestore,
+  createRescueLabCheckpoint,
+  createRescueLabPanel,
+  emptyRescueLabCheckpoints,
+  type RescueLabCheckpoint,
+  type RescueLabCheckpointKind,
+  type RescueLabPanelApi,
+} from './app/rescueLabPanel';
 
 /** 版本、全局错误与匿名运行摘要；只写本地环形缓冲。 */
 const diag = installDiagnostics(window);
@@ -240,44 +255,46 @@ if (stage3d) {
   };
 }
 const params = new URLSearchParams(window.location.search);
+/** 独立短局：?scenario=202-rescue；不读取旧存档，也不写课程/最佳成绩。 */
+const isRescueLab = params.get('scenario') === '202-rescue';
 /** 双身份教学关：?lesson=resident|firefighter。 */
-const lessonParam = params.get('lesson') ?? '';
+const lessonParam = isRescueLab ? '' : params.get('lesson') ?? '';
 const lessonRole: LessonRole | null =
   lessonParam === 'resident' || lessonParam === 'firefighter' ? lessonParam : null;
 const isLesson = lessonRole !== null;
 /** 课程专项实训：只在明确带 unit 参数时启用，不影响原有双身份剧情。 */
-const courseUnit = params.get('unit') ?? '';
+const courseUnit = isRescueLab ? '' : params.get('unit') ?? '';
 const smokeTrainingMode = isLesson && lessonRole === 'resident' && courseUnit === 'resident-smoke';
 /** ?audience=professional（或 pro）切换专业版题库，默认大众版。 */
 const audienceParam = params.get('audience') ?? '';
 const audience: LearningAudience =
   audienceParam === 'professional' || audienceParam === 'pro' ? 'professional' : 'public';
 /** 手工任务优先：选择任务时直接使用其户型，不受解锁限制。教学关不加载旧任务。 */
-const mission = isLesson ? null : missionById(params.get('mission') ?? '');
+const mission = isLesson || isRescueLab ? null : missionById(params.get('mission') ?? '');
 /** 从查询串选择户型；未解锁或未知 id 回退到第一个已解锁户型。 */
-const requestedLayout = isLesson
+const requestedLayout = isLesson || isRescueLab
   ? 'classic'
   : mission?.layoutId ?? params.get('layout') ?? '';
 /** 每日挑战与普通局共用同一解锁进度，按分数解锁，不额外区分。 */
-let progress = loadProgress();
+let progress = isRescueLab ? emptyProgress() : loadProgress();
 const layoutIds = LAYOUTS.map((item) => item.id);
 const requested = layoutById(requestedLayout);
 const layout =
-  requested && (isLesson || mission || isUnlocked(progress, layoutIds, requested.id))
+  requested && (isLesson || isRescueLab || mission || isUnlocked(progress, layoutIds, requested.id))
     ? requested
     : LAYOUTS.find((item) => isUnlocked(progress, layoutIds, item.id)) ?? LAYOUTS[0];
 /** 每日挑战用当天日期（YYYYMMDD）当种子；普通局用 seed 参数，非法则回退 1。 */
-const daily = !isLesson && params.get('daily') === '1';
-/** 默认 5 区 10 人；?zones=single 回退单区域旧玩法。教学关固定单楼双身份。 */
-const multi = !isLesson && params.get('zones') !== 'single';
+const daily = !isLesson && !isRescueLab && params.get('daily') === '1';
+/** 默认 5 区 10 人；?zones=single 回退单区域旧玩法。教学关与实验固定单区域。 */
+const multi = !isLesson && !isRescueLab && params.get('zones') !== 'single';
 /** 存档与最佳记录按模式加后缀，避免教学关、多区域和旧任务互相覆盖。 */
-const mode = isLesson ? `lesson-${lessonRole}` : multi ? 'multi5' : 'single';
+const mode = isRescueLab ? 'rescue-lab-202' : isLesson ? `lesson-${lessonRole}` : multi ? 'multi5' : 'single';
 /** ?perf=1 时显示帧率与固定步长耗时，便于桌面 60fps 实测。 */
 const perfMode = params.get('perf') === '1';
 const seedParam = Number(params.get('seed'));
 const seed = daily
   ? Number(new Date().toISOString().slice(0, 10).replace(/-/g, ''))
-  : isLesson
+  : isLesson || isRescueLab
     ? 1
     : Number.isFinite(seedParam) && seedParam > 0
       ? Math.floor(seedParam)
@@ -295,7 +312,7 @@ let def = multi
       layout.build(),
       layout.entrance,
       layout.target,
-      isLesson ? 'lesson-dual-identity' : 'layout-' + layout.id,
+      isRescueLab ? 'rescue-lab-202' : isLesson ? 'lesson-dual-identity' : 'layout-' + layout.id,
       seed,
       layoutFireProfile(layout)
     );
@@ -321,11 +338,28 @@ if (isLesson) {
   // 教学烟量用于视觉与决策；居民的实际暴露由下方教学倍率单独控制，
   // 避免 20 秒楼梯动画累积成不可完成的判定。
 }
+if (isRescueLab) {
+  // 实验开局已有可见烟热，但不把走廊变成致命区；202 的火源仍按原模型发展。
+  const smokeSeed: Record<string, { smoke: number; heat: number }> = {
+    'corridor-F1': { smoke: 0.24, heat: 0.025 },
+    'room-202-F1': { smoke: 0.18, heat: 0.055 },
+  };
+  for (const [roomId, amount] of Object.entries(smokeSeed)) {
+    const room = def.building.rooms[roomId]?.room;
+    if (!room) continue;
+    room.cells.forEach((cell, index) => {
+      const pattern = (index % room.config.cols) + Math.floor(index / room.config.cols);
+      const variation = 0.8 + (pattern % 3) * 0.1;
+      cell.smoke = Math.max(cell.smoke, amount.smoke * variation);
+      cell.heat = Math.max(cell.heat, amount.heat * variation);
+    });
+  }
+}
 let actor = createActor();
 /** 随身器材；工具动作会消耗 charge，用空后按钮禁用。 */
 let loadout: CarryLoadout = createToolLoadout();
-// 仅居民教学关不佩戴空呼；旧模式沿用消防员防护，消防教学关满瓶开始。
-actor.masked = !isLesson || lessonRole === 'firefighter';
+// 仅居民教学关不佩戴空呼；旧模式沿用消防员防护，消防教学关与实验满瓶开始。
+actor.masked = !isLesson || lessonRole === 'firefighter' || isRescueLab;
 actor.air = 1;
 
 /** 声音与姿态偏好沿用全局设置；隐私模式下读不到就退回默认值。 */
@@ -368,7 +402,19 @@ let household: HouseholdState | null = multi
 const allZonesDone = () =>
   !!household && householdSummary(household).done === household.zones.length;
 
-if (isLesson && lessonRole === 'firefighter') {
+if (isRescueLab) {
+  // A 清醒并在门内附近；B 受伤、隐蔽在柜侧。位置沿用课程 202 的既有可达点。
+  const labA = residentAt('lab-202-a', 2, 3, 1, 0.35);
+  labA.x = 0.15;
+  labA.z = 1.15;
+  labA.holdPosition = true;
+  const labB = residentAt('lab-202-b', 2, 2, 0.72, 0.25);
+  labB.x = -1.45;
+  labB.z = -1.25;
+  labB.hidden = true;
+  labB.holdPosition = true;
+  crowd = createCrowd(def.targetRoom, [labA, labB], seed);
+} else if (isLesson && lessonRole === 'firefighter') {
   // 两名被困者：A 在门边可见，B 躲在里侧；未完成角落排查前不自行恶化。
   const lessonA = residentAt('lesson-202-a', 2, 3, 1, 0.4);
   // A 在房间内侧，救起后必须真正牵引回门口，而不是进门即交接。
@@ -404,7 +450,7 @@ let roomLabelCache = roomLabels();
 /** 存档键：与最佳记录一样按户型 + 种子 + 模式隔离，只在同模式下恢复。 */
 const SAVE_KEY = saveStorageKey(layout.id, seed, mode);
 
-let currentRoom = smokeTrainingMode
+let currentRoom = isRescueLab || smokeTrainingMode
   ? 'corridor-F1'
   : isLesson && lessonRole === 'resident' ? 'room-201-F1' : def.startRoom;
 /** 进入过任务目标房间后保持为 true，离开回入口时目标不会倒扣。 */
@@ -538,6 +584,205 @@ let lessonReturnStarted = false;
 let lessonAutoRoute = false;
 let lessonAutoPauseUntil = 0;
 const lessonEncounterSeen = new Set<string>();
+
+/* ------------------------- 202 救援实验运行态 ------------------------- */
+
+const LAB_ROOM = 'room-202-F1';
+const LAB_CORRIDOR = 'corridor-F1';
+const labEvidence: RescueLabEvidence = {
+  doorOpened: false,
+  lowStanceSeconds: 0,
+  searchCount: 0,
+  firstConfirmAt: null,
+  secondConfirmAt: null,
+};
+let labElapsed = 0;
+let labCheckpoints = emptyRescueLabCheckpoints();
+let labPanel: RescueLabPanelApi | null = null;
+/** 居民列表里的“牵/背”是持续意图：自动走到身边后执行所选动作。 */
+let pendingLabRescue: { id: string; verb: RescueVerb } | null = null;
+
+function isLab202Link(link: RoomLink | null | undefined): boolean {
+  return Boolean(
+    link?.kind === 'door' &&
+      ((link.a === LAB_CORRIDOR && link.b === LAB_ROOM) ||
+        (link.b === LAB_CORRIDOR && link.a === LAB_ROOM))
+  );
+}
+
+function lab202Link(): RoomLink | null {
+  return def.building.links.find((link) => isLab202Link(link)) ?? null;
+}
+
+function captureLabCheckpoint(kind: RescueLabCheckpointKind): RescueLabCheckpoint {
+  return createRescueLabCheckpoint(kind, {
+    def,
+    director,
+    windCursor,
+    actor,
+    crowd: crowd as CrowdState,
+    openedLinks: [...openedLinks],
+    currentRoom,
+    position: { x: actor.x, z: actor.z },
+    elapsed: labElapsed,
+    evidence: { ...labEvidence },
+    loadout,
+    usedPropIds: [...usedProps],
+    walkedLinkIds: [...walkedLinkIds],
+    search: {
+      searchedPointIds: [...lessonSearchedPoints],
+      progress: searchProgress ? { ...searchProgress } : null,
+    },
+  });
+}
+
+function ensureLabDoorCheckpoint(refresh = false): void {
+  if (!isRescueLab || (labCheckpoints.door && !refresh)) return;
+  labCheckpoints = { ...labCheckpoints, door: captureLabCheckpoint('door') };
+}
+
+function restoreLabCheckpoint(kind: RescueLabCheckpointKind): void {
+  if (!isRescueLab) return;
+  const checkpoint = labCheckpoints[kind];
+  if (!checkpoint || !checkpoint.crowd) return;
+
+  def = structuredClone(checkpoint.def);
+  director = structuredClone(checkpoint.director);
+  windCursor = checkpoint.windCursor ?? 0;
+  actor = structuredClone(checkpoint.actor);
+  paintStance();
+  crowd = structuredClone(checkpoint.crowd);
+  household = null;
+  loadout = structuredClone(checkpoint.loadout);
+  actor.x = checkpoint.position.x;
+  actor.z = checkpoint.position.z;
+  currentRoom = checkpoint.currentRoom;
+  labElapsed = checkpoint.elapsed;
+  Object.assign(labEvidence, checkpoint.evidence);
+  lessonSearchedPoints.clear();
+  for (const id of checkpoint.search.searchedPointIds) lessonSearchedPoints.add(id);
+  usedProps.clear();
+  for (const id of checkpoint.usedPropIds) usedProps.add(id);
+  walkedLinkIds.clear();
+  for (const id of checkpoint.walkedLinkIds ?? []) walkedLinkIds.add(id);
+
+  openedLinks.clear();
+  for (const id of checkpoint.openedLinks) openedLinks.add(id);
+  for (const link of def.building.links) {
+    if (link.kind === 'breach') link.sealed = !openedLinks.has(link.id);
+    if (link.kind === 'door') {
+      const open = openedLinks.has(link.id);
+      const a = def.building.rooms[link.a]?.room;
+      const b = def.building.rooms[link.b]?.room;
+      if (a) a.openings.door.open = open;
+      if (b) b.openings.door.open = open;
+    }
+  }
+
+  // 回到较早分支后，丢弃更晚时间线的节点，避免把旧快照当成当前进度。
+  labCheckpoints = checkpointsAfterRescueLabRestore(labCheckpoints, kind);
+
+  ended = false;
+  quizOpen = false;
+  pendingEncounterLink = null;
+  pendingLessonRescue = null;
+  pendingLessonSearchPoint = null;
+  pendingConfirmId = null;
+  pendingTransitLink = null;
+  activePathLinkId = null;
+  transitAction = null;
+  stairWalk = null;
+  routeQueue = [];
+  accessFeetY = null;
+  lastDoorLinkId = null;
+  lastMove = null;
+  moveVelocity = { x: 0, z: 0 };
+  autoFollowing = false;
+  pendingFace = false;
+  doorPushHold = false;
+  doorPushLinkId = null;
+  doorPushOriginRoom = null;
+  rescueHold = false;
+  rescueProgress = null;
+  pendingLabRescue = null;
+  searchHold = false;
+  searchProgress = null;
+  spraying = false;
+  sprayAccumulator = 0;
+  sprayTarget = null;
+  sprayTargetWorld = null;
+  sprayTargetScreen = null;
+  fadeLock = false;
+  document.getElementById('scene-fade')?.classList.remove('show');
+  clearAutoPathOnly();
+  stairFeetY = currentRoom.startsWith('stair') ? stairEntryFeetY(roomFloor(currentRoom)) : null;
+  acc = 0;
+  loop?.reset();
+
+  floorKey = '';
+  floorPlan = null;
+  ensureFloorPlan();
+  roomLabelCache = roomLabels();
+  visitedTarget = currentRoom === def.targetRoom || (crowd?.rescued ?? 0) > 0;
+  residentsSig = '';
+  toolsSig = '';
+  actions.length = 0;
+  actionSeq = 0;
+  lostIds.clear();
+  exposureSamples.length = 0;
+  lastSampleT = -1;
+  seenEvents = director.events.length;
+  zoneEventCursor = 0;
+  zoneWatchRoom = null;
+  evacAnnounced = false;
+  out.outcome.classList.remove('show');
+  labPanel?.hideResult();
+  renderZones();
+  recalcRoutes();
+  syncResidents();
+  refreshTools();
+  syncPanelTab();
+  updateHud();
+  addLog(`已回到${kind === 'door' ? '开门前' : kind === 'firstRescue' ? '第一次救援前' : '第二次救援前'}。`, 'ok');
+}
+
+function restartRescueLab(): void {
+  window.location.assign('./building.html?scenario=202-rescue');
+}
+
+function showRescueLabResult(): void {
+  if (!isRescueLab || !crowd) return;
+  const result = evaluateRescueLab({
+    elapsed: labElapsed,
+    air: actor.air,
+    downed: actor.downed,
+    residents: crowd.residents.map((resident) => ({
+      id: resident.id,
+      health: resident.health,
+      dead: resident.dead,
+      rescued: resident.rescued,
+      escorted: resident.escorted,
+      hidden: resident.hidden,
+    })),
+    evidence: { ...labEvidence },
+  });
+  if (result.status === 'playing') return;
+  ended = true;
+  routeQueue = [];
+  clearAutoPathOnly();
+  stopSceneActions();
+  rescueHold = false;
+  searchHold = false;
+  searchProgress = null;
+  updateHud();
+  labPanel?.showResult(
+    result,
+    { ...labEvidence },
+    labElapsed,
+    actor.air,
+    labCheckpoints
+  );
+}
 
 function lessonAt(at = roomOf(targetRoom()).t): number {
   return Number.isFinite(at) ? at : 0;
@@ -1209,9 +1454,20 @@ function lessonActionButton(
 }
 
 function finishLessonSearchPoint(point: SearchPoint): void {
-  if (currentRoom !== 'room-202-F1' || lessonSearchedPoints.has(point.id)) return;
+  if (currentRoom !== LAB_ROOM || lessonSearchedPoints.has(point.id)) return;
   lessonSearchedPoints.add(point.id);
   pendingLessonSearchPoint = null;
+  if (isRescueLab) {
+    labEvidence.searchCount += 1;
+    if (point.id === 'cabinet') {
+      const hidden = crowd?.residents.find((item) => item.id === 'lab-202-b');
+      if (hidden && !hidden.rescued) hidden.hidden = false;
+    }
+    addLog(`已排查${point.label}。`, 'ok');
+    syncResidents();
+    updateHud();
+    return;
+  }
   const discovered = point.id === 'cabinet';
   if (discovered) {
     const hidden = crowd?.residents.find((item) => item.id === 'lesson-202-b');
@@ -1231,7 +1487,9 @@ function finishLessonSearchPoint(point: SearchPoint): void {
 }
 
 function lessonNearestSearch(): SearchPoint | null {
-  if (!isLesson || lessonRole !== 'firefighter' || currentRoom !== 'room-202-F1') return null;
+  if ((!isLesson && !isRescueLab) || (isLesson && lessonRole !== 'firefighter') || currentRoom !== LAB_ROOM) {
+    return null;
+  }
   return nearestSearchPoint(LESSON_SEARCH_POINTS, lessonSearchedPoints, actor, 1.8);
 }
 
@@ -1701,8 +1959,12 @@ function nearestPort(kinds: Array<'door' | 'window' | 'breach'>): {
 
 /** 开门：记录 link、同步两端房间的门开启位与渲染。 */
 function openDoor(port: DoorPort): void {
+  const linkBeforeOpen = roomLinkById(port.linkId);
+  const firstLab202Open = isRescueLab && !labEvidence.doorOpened && isLab202Link(linkBeforeOpen);
+  if (firstLab202Open) ensureLabDoorCheckpoint();
   openedLinks.add(port.linkId);
-  const link = roomLinkById(port.linkId);
+  if (firstLab202Open) labEvidence.doorOpened = true;
+  const link = linkBeforeOpen;
   if (link) {
     const a = def.building.rooms[link.a]?.room;
     const b = def.building.rooms[link.b]?.room;
@@ -1821,6 +2083,16 @@ const lostIds = new Set<string>();
 
 const out = createHudView(document);
 const missionHud = createMissionHud(document);
+if (isRescueLab) {
+  const actionRoot = document.getElementById('lesson-actions');
+  if (actionRoot) {
+    labPanel = createRescueLabPanel(document, actionRoot, {
+      residentList: out.residents,
+      onRestore: restoreLabCheckpoint,
+      onRestart: restartRescueLab,
+    });
+  }
+}
 
 /** 户型下拉：选项来自 LAYOUTS，切换后带查询串重新载入入口。 */
 const layoutSelect = document.getElementById('layout-select') as HTMLSelectElement | null;
@@ -1876,6 +2148,14 @@ if (missionBrief) {
     : mission
       ? mission.brief
       : '自由演练：按现场判断选择路线与救援顺序。';
+}
+if (isRescueLab) {
+  const title = document.querySelector('#meters h1 + span');
+  if (title) title.textContent = '202 救援实验';
+  const reset = document.getElementById('reset-btn');
+  if (reset) reset.textContent = '重新开始';
+  const routesTitle = document.querySelector<HTMLElement>('[data-panel="routes"] h2');
+  if (routesTitle) routesTitle.textContent = '现场救援';
 }
 if (isLesson) {
   const missionSelect = document.getElementById('mission-select');
@@ -1936,6 +2216,11 @@ setPanelTab('routes');
 
 /** 根据当前房间自动切页：进入目标房间看居民，其余情况看路线。 */
 function syncPanelTab(): void {
+  // 实验把居民行嵌入引导卡，路线、目标与工具页均不参与本局。
+  if (isRescueLab) {
+    setPanelTab('routes');
+    return;
+  }
   // 教学关已移除旧的居民/工具页；进入 202 后也必须保留搜索与交接行动卡。
   if (isLesson) {
     setPanelTab('routes');
@@ -1959,10 +2244,12 @@ const movement = createMovementInput(window, document, (key) => {
   if (key === '3') takeRoute(0);
   if (key === 'r') recalcRoutes();
   if (key === 'e') {
-    if (!isLesson) {
+    if (isRescueLab || isLesson) {
+      if (!startSceneRescue()) interact();
+    } else {
       doorPushHold = true;
       if (!startSceneRescue()) startDoorPush();
-    } else if (!startSceneRescue()) interact();
+    }
   }
   if (key === 'c') cycleStance();
   if (key === 'q' && smokeTrainingMode) observeSmokeAtStair();
@@ -1982,7 +2269,7 @@ function startSceneRescue(): boolean {
     residents.map((resident) => ({ ...resident, discovered: findResident(resident, actor) })),
     actor
   );
-  const escorted = household || isLesson
+  const escorted = household || isLesson || isRescueLab
     ? nearestEscorted(residents, actor, ZONE_EXIT, CONFIRM_RADIUS)
     : null;
   if (escorted) {
@@ -1990,15 +2277,19 @@ function startSceneRescue(): boolean {
     handleConfirm(escorted.id);
     return true;
   }
-  if (!target) {
-    if (lessonNearestSearch()) {
-      searchHold = true;
-      searchProgress = null;
-      stopAutoWalk();
-      return true;
-    }
-    return false;
+  const searchTarget = lessonNearestSearch();
+  const targetResident = target
+    ? residents.find((resident) => resident.id === target.id)
+    : null;
+  // 柜侧躲藏者会在接近后“被发现”，但首次 E 应先完成排查；可见居民仍可直接救。
+  const hiddenSearchTarget = Boolean(isRescueLab && searchTarget && targetResident?.hidden);
+  if (searchTarget && (!target || hiddenSearchTarget)) {
+    searchHold = true;
+    searchProgress = null;
+    stopAutoWalk();
+    return true;
   }
+  if (!target) return false;
   rescueHold = true;
   rescueProgress = null;
   stopAutoWalk();
@@ -2163,7 +2454,7 @@ function updateSceneActions(dt: number): boolean {
   }
   const crowdNow = activeCrowd();
   const residents = crowdNow?.residents ?? [];
-  if (isLesson && lessonRole === 'firefighter' && currentRoom === 'room-202-F1') {
+  if ((isRescueLab || (isLesson && lessonRole === 'firefighter')) && currentRoom === LAB_ROOM) {
     if (updateLessonSearch(dt)) return true;
   }
   // 移动优先于持续动作：按方向键立即中断救援，避免角色被“吸”在居民身边。
@@ -2180,7 +2471,7 @@ function updateSceneActions(dt: number): boolean {
   const target = rescueProgress
     ? nearestResident(nearby.filter((resident) => resident.id === rescueProgress?.id), actor)
     : nearestResident(nearby, actor);
-  const escorted = household || isLesson
+  const escorted = household || isLesson || isRescueLab
     ? nearestEscorted(residents, actor, ZONE_EXIT, CONFIRM_RADIUS)
     : null;
 
@@ -2207,8 +2498,8 @@ function updateSceneActions(dt: number): boolean {
   }
   if (!rescueHold) rescueProgress = null;
 
-  // 教学牵引：已带离者在玩家身后排队跟随，到门口附近停下等待交接。
-  if (isLesson) {
+  // 教学与实验牵引：已带离者在玩家身后排队跟随，到门口附近停下等待交接。
+  if (isLesson || isRescueLab) {
     const heading = stage3d?.actorHeading() ?? actorHeading ?? 0;
     const escortedResidents = residents.filter((item) => item.escorted && !item.rescued && !item.dead);
     escortedResidents.forEach((resident, index) => {
@@ -2322,7 +2613,7 @@ function sceneActionState(): {
         )
       : null,
     escorted: Boolean(
-      (household || isLesson) &&
+      (household || isLesson || isRescueLab) &&
         sceneCanAct() &&
         nearestEscorted(residents, actor, ZONE_EXIT, CONFIRM_RADIUS)
     ),
@@ -2489,6 +2780,20 @@ function missionContext(): MissionContext | null {
 /** 任务 HUD：任务进度、压力与动态威胁线。 */
 function renderMission(): void {
   if (!missionHud) return;
+  if (isRescueLab) {
+    const pressure = clamp01(actor.exposure.smoke + actor.exposure.heat);
+    missionHud.mission.textContent = '202 救援实验 · 门口交接';
+    missionHud.pressure.textContent = `${Math.round(pressure * 100)}%`;
+    missionHud.threat.textContent = actor.downed
+      ? '行动已中断。可回到开门前或救援决定前。'
+      : actor.air < 0.28
+        ? '空气不足 28%；带人返回门口也需要时间。'
+        : currentRoom === LAB_CORRIDOR
+          ? '普通开门即可进入；不做门温测试或冷却要求。'
+          : '把居民带到 202 门口，按“确认送达”完成交接。';
+    missionHud.objectives.innerHTML = '';
+    return;
+  }
   const ctx = missionContext();
   const pressure = clamp01(actor.exposure.smoke + actor.exposure.heat);
   const fire = roomSummary(roomOf(def.targetRoom)).fire;
@@ -2548,7 +2853,7 @@ function applyWindSchedule(): void {
 
 /** 把导演的新事件写进日志；坍塌会封锁链路，需要立刻刷新路线。 */
 function flushDirectorEvents(): void {
-  if (isLesson) return;
+  if (isLesson || isRescueLab) return;
   for (; seenEvents < director.events.length; seenEvents++) {
     const event: DirectorEvent = director.events[seenEvents];
     addLog(event.detail, event.kind === 'collapse' ? 'danger' : 'info');
@@ -2603,7 +2908,7 @@ function sampleRun(): void {
       fire: roomSummary(target).fire,
     });
   }
-  if (isLesson) return;
+  if (isLesson || isRescueLab) return;
   while (radioCursor < RADIO_LINES.length && RADIO_LINES[radioCursor].at <= t) {
     const line = RADIO_LINES[radioCursor];
     radioCursor += 1;
@@ -2642,6 +2947,10 @@ function recordLosses(): void {
  * 单区域：保持原有顺序，不增加串烟与 household。
  */
 function advanceWorld(dt: number, stepCrowdNow = true): void {
+  if (isRescueLab && !ended && !quizOpen) {
+    labElapsed += dt;
+    if (actor.stance !== 'upright') labEvidence.lowStanceSeconds += dt;
+  }
   applyWindSchedule();
   stepScenario(def, dt);
   if (household) {
@@ -2731,7 +3040,7 @@ function renderRoutes(): void {
     return;
   }
   if (currentRoom === targetRoom()) {
-    const escortHint = household || isLesson ? '带离后点“去门口”，会自动走到门口并确认送达。' : '';
+    const escortHint = household || isLesson || isRescueLab ? '带离后点“去门口”，会自动走到门口并确认送达。' : '';
     out.routes.innerHTML =
       `<p class="hint">在目标房间：WASD/方向键或右下方向键移动，靠近居民后牵出或背出；角落可能有躲藏者。工具在右侧面板。${escortHint}</p>` +
       accessHtml;
@@ -2793,7 +3102,9 @@ function renderResidents(): void {
     return;
   }
   if (currentRoom !== targetRoom()) {
-    out.residents.innerHTML = '<p class="hint">抵达目标房间后可选择牵出或背出。</p>';
+    out.residents.innerHTML = isRescueLab
+      ? '<p class="hint">门已在前方。点画面中的门或按 E 开门，进入后这里会显示居民。</p>'
+      : '<p class="hint">抵达目标房间后可选择牵出或背出。</p>';
     return;
   }
 
@@ -3120,6 +3431,9 @@ function beginAccessApproach(link: RoomLink, keepQueue = false): void {
   if (isLesson && link.kind === 'door') {
     // 准入检查通过后仍走下面的真实接近路径；到锚点再开始穿门。
     if (!allowLessonAccess(link, () => undefined)) return;
+  }
+  if (isRescueLab && currentRoom === LAB_CORRIDOR && isLab202Link(link) && !labEvidence.doorOpened) {
+    ensureLabDoorCheckpoint(true);
   }
   // 手动选择其他通道会取消尚未完成的门口交接。
   pendingConfirmId = null;
@@ -3748,9 +4062,9 @@ function updateInteract(): void {
     } else if (portHit.port.kind === 'breach') {
       label = `${accessLinkLabel(portLink!)} · ${target}`;
     } else if (openedLinks.has(portHit.port.linkId)) {
-      label = isLesson ? `进入 · ${target}` : `按住 E 进入 · ${target}`;
+      label = isLesson || isRescueLab ? `进入 · ${target}` : `按住 E 进入 · ${target}`;
     } else {
-      label = isLesson ? `开门 · ${target}` : `按住 E 开门 · ${target}`;
+      label = isLesson || isRescueLab ? `开门 · ${target}` : `按住 E 开门 · ${target}`;
     }
   }
   const vertical = label ? null : nearestVerticalAccess();
@@ -3779,7 +4093,7 @@ function updateInteract(): void {
 
 /** 普通模式按住 E：自动走到门前、开门并穿过；方向输入优先并立即接管。 */
 function startDoorPush(): void {
-  if (isLesson || ended || quizOpen || fadeLock || transitAction || stairWalk) return;
+  if ((isLesson || isRescueLab) || ended || quizOpen || fadeLock || transitAction || stairWalk) return;
   const portHit = nearestPort(['door']);
   if (!portHit) {
     const vertical = nearestVerticalAccess();
@@ -3818,6 +4132,11 @@ function interact(): void {
     }
     if (portHit.port.kind === 'window' || portHit.port.kind === 'breach') {
       beginAccessApproach(link);
+      return;
+    }
+    if (isRescueLab && link.kind === 'door') {
+      // 普通门一次点击即沿真实锚点接近、开门并连续穿过；没有测温/冷却门控。
+      beginAccessApproach(link, routeQueue[0]?.id === link.id);
       return;
     }
     if (!openedLinks.has(portHit.port.linkId)) {
@@ -4179,6 +4498,48 @@ soundButton?.addEventListener('click', toggleSound);
 paintStance();
 paintSound();
 
+/** 实验里的居民按钮代表完整意图：距离不够时先自动接近，到位再结算所选动作。 */
+function requestLabRescue(id: string, verb: RescueVerb): void {
+  if (!isRescueLab) {
+    handleRescue(id, verb);
+    return;
+  }
+  if (ended || transitAction || stairWalk) return;
+  const crowdNow = activeCrowd();
+  const resident = crowdNow?.residents.find((item) => item.id === id);
+  if (!resident || resident.dead || resident.rescued || resident.escorted) return;
+  if (currentRoom !== targetRoom()) {
+    addLog('先进入居民所在房间。', 'danger');
+    return;
+  }
+
+  const distance = Math.hypot(resident.x - actor.x, resident.z - actor.z);
+  if (distance <= RESCUE_REACH && findResident(resident, actor)) {
+    handleRescue(id, verb);
+    return;
+  }
+
+  const room = floorPlan?.byId[currentRoom];
+  if (!room) return;
+  stopAutoWalk();
+  rescueHold = false;
+  rescueProgress = null;
+  searchHold = false;
+  searchProgress = null;
+  const localTarget = rescueApproachPoint(actor, resident, 0.95);
+  const from = toGlobal(room, { x: actor.x, z: actor.z });
+  const to = toGlobal(room, localTarget);
+  if (!startAutoWalk(from, to)) {
+    addLog('无法走到这名居民身边，请手动靠近。', 'danger');
+    return;
+  }
+  pendingLabRescue = { id, verb };
+  showCaption(
+    '消防员',
+    `正在靠近${residentDisplayName(resident)}，到位后自动${verb === 'carry' ? '背起' : '牵引'}；移动可取消。`
+  );
+}
+
 function handleRescue(id: string, verb: RescueVerb): void {
   if (ended || transitAction || stairWalk) return;
   pendingConfirmId = null;
@@ -4195,8 +4556,23 @@ function handleRescue(id: string, verb: RescueVerb): void {
   const before = sampleRoom(room);
   const at = room.t;
   const t0 = crowdNow.t;
-  // 多区域与教学关先带离、到门口再确认；单区域旧模式沿用原子救援。
-  const result = household || isLesson
+  // 实验节点必须落在动作前；失败的校验不会提交快照。
+  const targetBeforeAction = crowdNow.residents.find((resident) => resident.id === id);
+  const pendingFirstLab = isRescueLab && !labCheckpoints.firstRescue
+    ? captureLabCheckpoint('firstRescue')
+    : null;
+  const pendingSecondLab = isRescueLab &&
+      labCheckpoints.firstRescue !== null &&
+      !labCheckpoints.secondRescue &&
+      targetBeforeAction &&
+      !targetBeforeAction.escorted &&
+      !targetBeforeAction.rescued
+    ? captureLabCheckpoint('secondRescue')
+    : null;
+
+  // 多区域、教学关与实验先带离、到门口再确认；旧单区域沿用原子救援。
+  const escortMode = Boolean(household || isLesson || isRescueLab);
+  const result = escortMode
     ? escortResident(crowdNow, id, actor, room, verb)
     : rescueResident(crowdNow, id, actor, room, verb);
   const elapsed = crowdNow.t - t0;
@@ -4219,7 +4595,14 @@ function handleRescue(id: string, verb: RescueVerb): void {
 
   const displayName = residentDisplayName({ id });
   if (result.ok) {
-    if (household || isLesson) {
+    if (isRescueLab) {
+      labCheckpoints = {
+        ...labCheckpoints,
+        firstRescue: labCheckpoints.firstRescue ?? pendingFirstLab,
+        secondRescue: labCheckpoints.secondRescue ?? pendingSecondLab,
+      };
+    }
+    if (household || isLesson || isRescueLab) {
       addLog(`${displayName} 已带离，走到门口确认送达。`, 'ok');
     } else {
       addLog(`${verb === 'carry' ? '已背出' : '已牵出'}${displayName}`, 'ok');
@@ -4238,7 +4621,7 @@ function handleRescue(id: string, verb: RescueVerb): void {
 
 /** 远处点“去门口”时先自动走到出口；已经在范围内才直接确认。 */
 function requestConfirm(id: string): void {
-  if ((!household && !isLesson) || ended || transitAction || stairWalk) return;
+  if ((!household && !isLesson && !isRescueLab) || ended || transitAction || stairWalk) return;
   const crowdNow = activeCrowd();
   const resident = crowdNow?.residents.find((item) => item.id === id);
   if (!resident?.escorted || resident.rescued || resident.dead) {
@@ -4274,7 +4657,7 @@ function requestConfirm(id: string): void {
 
 /** 多区域专属：在门口把已带离的居民转为已救出。 */
 function handleConfirm(id: string): void {
-  if ((!household && !isLesson) || ended || transitAction || stairWalk) return;
+  if ((!household && !isLesson && !isRescueLab) || ended || transitAction || stairWalk) return;
   if (allZonesDone()) return;
   if (currentRoom !== targetRoom()) {
     addLog('先到目标房间才能确认送达。', 'danger');
@@ -4300,6 +4683,25 @@ function handleConfirm(id: string): void {
 
   const displayName = residentDisplayName({ id });
   if (result.ok) {
+    if (isRescueLab && crowdNow) {
+      const confirmedAt = crowdNow.t;
+      if (labEvidence.firstConfirmAt === null) {
+        labEvidence.firstConfirmAt = confirmedAt;
+      } else if (labEvidence.secondConfirmAt === null) {
+        labEvidence.secondConfirmAt = confirmedAt;
+      }
+      const resident = crowdNow.residents.find((item) => item.id === id);
+      if (resident) {
+        resident.escorted = false;
+        resident.carried = false;
+      }
+      // “第二次救援前”是第一次交接完成后的决策点；快照里不能留下
+      // 已计入 rescued 却仍处于 escorted 的中间态。
+      if (!labCheckpoints.secondRescue) {
+        labCheckpoints = { ...labCheckpoints, secondRescue: captureLabCheckpoint('secondRescue') };
+      }
+      showCaption('消防员', `${displayName} 已在 202 门口完成交接。`);
+    }
     if (isLesson) {
       const resident = crowdNow.residents.find((item) => item.id === id);
       if (resident) {
@@ -4325,7 +4727,9 @@ function handleConfirm(id: string): void {
 function updateHud(): void {
   const exposure = clamp01(actor.exposure.smoke + actor.exposure.heat);
   let phase = '搜救';
-  if (smokeTrainingMode) {
+  if (isRescueLab) {
+    phase = actor.downed ? '已倒地' : currentRoom === LAB_ROOM ? '搜救与交接' : '接近 202';
+  } else if (smokeTrainingMode) {
     phase = '低姿撤离';
   } else if (isLesson && lessonRole === 'resident') {
     phase = lessonShelterStage > 0 ? '关门待援' : '撤离';
@@ -4348,7 +4752,9 @@ function updateHud(): void {
     residentLabel = lessonShelterStage > 0 ? '已退回 201 · 等待救援' : '201 被困者 · 正在撤离';
   } else if (crowd) {
     const remaining = crowd.residents.length - crowd.rescued - crowd.lost;
-    residentLabel = isLesson
+    residentLabel = isRescueLab
+      ? `交接 ${crowd.rescued}/${crowd.residents.length} · 等待 ${remaining}`
+      : isLesson
       ? compact
         ? `交接 ${crowd.rescued} · 待救 ${remaining}`
         : `已交接 ${crowd.rescued} · 待救 ${remaining}`
@@ -4360,7 +4766,9 @@ function updateHud(): void {
     room: roomDisplayName(currentRoom),
     target: roomDisplayName(targetRoom()),
     phase,
-    seedLabel: isLesson
+    seedLabel: isRescueLab
+      ? '202 实验'
+      : isLesson
       ? smokeTrainingMode ? '浓烟实训' : lessonRole === 'resident' ? '居民身份' : '消防身份'
       : daily ? `每日 #${seed}` : `种子 ${seed}`,
     staminaPct: Math.round(actor.stamina * 100),
@@ -4368,9 +4776,14 @@ function updateHud(): void {
     exposurePct: Math.round(exposure * 100),
     windLabel: windText(director.wind),
     residentLabel,
-    timeSeconds: roomOf(targetRoom()).t,
+    timeSeconds: isRescueLab ? labElapsed : roomOf(targetRoom()).t,
   });
   renderMission();
+  if (isRescueLab && crowd) {
+    labPanel?.update({
+      guidance: rescueLabGuidance(currentRoom, crowd.residents, labEvidence),
+    });
+  }
   if (isLesson && !smokeTrainingMode) renderLessonActions();
   // 任意房间都能走动：触屏方向键在未结束、未答题时保持可用。
   document.body.classList.toggle('can-move', !ended && !quizOpen);
@@ -4380,6 +4793,24 @@ function updateHud(): void {
 }
 
 function setupLessonChrome(): void {
+  if (isRescueLab) {
+    const saveButton = document.getElementById('save-btn');
+    const continueButton = document.getElementById('continue-btn');
+    if (saveButton) saveButton.hidden = true;
+    if (continueButton) continueButton.hidden = true;
+    const routePanel = document.querySelector<HTMLElement>('[data-panel="routes"]');
+    if (routePanel) routePanel.hidden = false;
+    const dock = document.getElementById('routes-panel');
+    if (dock) {
+      const syncLabClearance = (): void => {
+        document.body.style.setProperty('--rescue-lab-dock-clearance', `${dock.offsetHeight + 12}px`);
+      };
+      syncLabClearance();
+      if ('ResizeObserver' in window) new ResizeObserver(syncLabClearance).observe(dock);
+      window.addEventListener('resize', syncLabClearance);
+    }
+    return;
+  }
   if (!isLesson) return;
   document.querySelector<HTMLElement>('.panel-tabs')?.remove();
   document.querySelector<HTMLElement>('[data-panel="objectives"]')?.remove();
@@ -4459,6 +4890,11 @@ function startPreQuiz(): void {
       playIntro();
     },
   });
+  const labEntry = document.createElement('p');
+  labEntry.className = 'rescue-lab-prequiz-entry';
+  labEntry.style.cssText = 'margin-top:14px;text-align:center;font-size:12px';
+  labEntry.innerHTML = '<a href="./building.html?scenario=202-rescue" style="color:var(--accent);text-underline-offset:4px">202 救援实验 · 独立短局（不计课程成绩）</a>';
+  box.appendChild(labEntry);
 }
 
 /** 课后测：嵌在结算卡片里，复用同一套题与前测成绩算增益。 */
@@ -4562,6 +4998,12 @@ function checkOutcome(): void {
     }
   } else if (crowd) {
     const total = crowd.residents.length;
+    if (isRescueLab) {
+      if (actor.downed || crowd.rescued + crowd.lost >= total) {
+        showRescueLabResult();
+      }
+      return;
+    }
     // 先结算“所有人都有了结果”，避免最后一救后被随后累积的暴露覆盖成绩。
     if (crowd.rescued + crowd.lost >= total) {
       const seconds = def.building.rooms[def.startRoom].room.t;
@@ -4701,6 +5143,7 @@ function restoreFromSave(save: GameSave): void {
 
 /** 保存当前进度；已经结束的局没有恢复价值，直接拒绝。 */
 function saveCurrent(): void {
+  if (isRescueLab) return;
   if (ended) {
     addLog('本局已结束，无法保存。', 'danger');
     return;
@@ -4823,6 +5266,7 @@ function clearAutoPathOnly(): void {
   autoWalk = false;
   autoFollowing = false;
   pendingCanvasRescue = null;
+  pendingLabRescue = null;
 }
 
 function stopAutoWalk(): void {
@@ -4896,7 +5340,7 @@ function handleCanvasPick(ndc: { x: number; y: number }): void {
             actor.z - entryPoint(roomPlan, port, 0.7).z
           ) <= 1.25
           : false;
-        if (link.kind === 'door' && port && nearDoor && !openedLinks.has(link.id)) {
+        if (link.kind === 'door' && port && nearDoor && !openedLinks.has(link.id) && !isRescueLab) {
           openDoor(port);
           updateInteract();
           return;
@@ -4941,6 +5385,7 @@ function handleCanvasResident(id: string): void {
     addLog('先完成 202 角落排查与搜索标记，再牵引被困者。', 'danger');
     return;
   }
+  // 实验不强制搜索或标记；发现居民后可直接选择牵/背。
 
   const distance = Math.hypot(resident.x - actor.x, resident.z - actor.z);
   stopAutoWalk();
@@ -4993,10 +5438,25 @@ function stepAutoWalk(dt: number): { x: number; z: number } | null {
       return null;
     }
   }
+  if (pendingLabRescue) {
+    const intent = pendingLabRescue;
+    const resident = activeCrowd()?.residents.find((item) => item.id === intent.id);
+    if (resident && !resident.escorted && !resident.rescued && !resident.dead &&
+        findResident(resident, actor) &&
+        Math.hypot(resident.x - actor.x, resident.z - actor.z) <= RESCUE_REACH) {
+      clearAutoPathOnly();
+      handleRescue(intent.id, intent.verb);
+      return null;
+    }
+  }
   if (autoIndex >= autoPath.length) {
     const reachedRescueId = pendingCanvasRescue;
+    const reachedLabRescue = pendingLabRescue;
     const completedLinkId = activePathLinkId;
     clearAutoPathOnly();
+    if (reachedLabRescue) {
+      addLog('已到建议位置，但居民被家具挡住，请再靠近一些。', 'danger');
+    }
     if (reachedRescueId) {
       const id = reachedRescueId;
       const resident = activeCrowd()?.residents.find((item) => item.id === id);
@@ -5454,7 +5914,7 @@ function renderWorld(dt: number): void {
       rooms: roomStates(),
       role: lessonRole === 'resident' ? 'resident' : 'firefighter',
       lesson: isLesson,
-      searchPoints: isLesson && currentRoom === 'room-202-F1'
+      searchPoints: (isLesson || isRescueLab) && currentRoom === LAB_ROOM
         ? LESSON_SEARCH_POINTS.map((point) => ({ ...point, searched: lessonSearchedPoints.has(point.id) }))
         : [],
       sceneAction: {
@@ -5490,7 +5950,7 @@ function renderWorld(dt: number): void {
       snap,
       currentRoom,
       targetRoom(),
-      routes[0]?.steps.map((step) => step.id) ?? [],
+      isRescueLab ? [] : routes[0]?.steps.map((step) => step.id) ?? [],
       markers,
       { x: actor.x, z: actor.z },
       roomLabelCache
@@ -5535,11 +5995,12 @@ function hudTick(): void {
     addLog('空呼耗尽，防护下降。', 'danger');
     airWarned = true;
   }
-  if (computeBackdraftRisk(roomOf(targetRoom())) > 0.55 && !backdraftWarned) {
+  if (!isRescueLab && computeBackdraftRisk(roomOf(targetRoom())) > 0.55 && !backdraftWarned) {
     addLog('门缝在吸风，可能回燃。先冷却门板。', 'danger');
     backdraftWarned = true;
   }
   if (
+    !isRescueLab &&
     (director.weakFor[targetRoom()] ?? 0) >= COLLAPSE_SECONDS / 2 &&
     !collapseWarned
   ) {
@@ -5580,7 +6041,7 @@ out.residents.addEventListener('click', (event) => {
   const spec = button.dataset.rescue;
   if (!spec) return;
   const [id, verb] = spec.split(':');
-  if (id && (verb === 'lead' || verb === 'carry')) handleRescue(id, verb);
+  if (id && (verb === 'lead' || verb === 'carry')) requestLabRescue(id, verb);
 });
 
 out.tools.addEventListener('click', (event) => {
@@ -5595,7 +6056,10 @@ out.tools.addEventListener('click', (event) => {
   if (action) runToolAction(action);
 });
 
-document.getElementById('reset-btn')!.addEventListener('click', () => window.location.reload());
+document.getElementById('reset-btn')!.addEventListener('click', () => {
+  if (isRescueLab) restartRescueLab();
+  else window.location.reload();
+});
 document.getElementById('outcome-reset')!.addEventListener('click', () => window.location.reload());
 
 const saveBtn = document.getElementById('save-btn');
@@ -5603,17 +6067,20 @@ saveBtn?.addEventListener('click', saveCurrent);
 
 /** 启动时若存在可解析的存档，就放出“继续上一局”入口。 */
 const continueBtn = document.getElementById('continue-btn') as HTMLButtonElement | null;
-try {
-  const raw = window.localStorage.getItem(SAVE_KEY);
-  if (raw) {
-    deserializeSave(raw);
-    if (continueBtn) continueBtn.hidden = false;
+if (!isRescueLab) {
+  try {
+    const raw = window.localStorage.getItem(SAVE_KEY);
+    if (raw) {
+      deserializeSave(raw);
+      if (continueBtn) continueBtn.hidden = false;
+    }
+  } catch {
+    // 存档损坏或不可读：保持隐藏，不影响新开一局。
   }
-} catch {
-  // 存档损坏或不可读：保持隐藏，不影响新开一局。
 }
 
 continueBtn?.addEventListener('click', () => {
+  if (isRescueLab) return;
   let raw: string | null = null;
   try {
     raw = window.localStorage.getItem(SAVE_KEY);
@@ -5633,7 +6100,7 @@ continueBtn?.addEventListener('click', () => {
   }
 });
 
-if (!isLesson) {
+if (!isLesson && !isRescueLab) {
   addLog(`到场：入口。目标 ${targetRoom()}，楼梯、消防梯、破拆三条路线。`);
   for (const line of BRIEFING) addLog(`【${line.speaker}】${line.text}`);
 }
@@ -5645,7 +6112,32 @@ syncResidents();
 refreshTools();
 setupLessonChrome();
 updateHud();
-// 开局落在第一个门洞内侧，避免从入口另一侧横穿整间房。
+// 实验与渲染方式无关：统一按 202 门的走廊侧真实锚点出生。
+if (isRescueLab) {
+  const plan = buildFloorPlan(def.building, roomFloor(currentRoom));
+  const room = plan?.byId[currentRoom] ?? null;
+  const labDoor = lab202Link();
+  const anchor = labDoor ? accessAnchor(def.building, labDoor, LAB_CORRIDOR) : null;
+  if (anchor && room) {
+    const local = toLocal(room, anchor.approach);
+    actor.x = local.x;
+    actor.z = local.z;
+  } else if (labDoor && room) {
+    const ports = doorPort(def.building, labDoor);
+    const port = ports && (labDoor.a === LAB_CORRIDOR ? ports.a : ports.b);
+    if (port) {
+      const local = entryPoint(room, port, 0.95);
+      actor.x = local.x;
+      actor.z = local.z;
+    }
+  }
+  actor.stance = 'upright';
+  actor.masked = true;
+  actor.air = 1;
+  paintStance();
+  ensureLabDoorCheckpoint();
+}
+// 旧模式开局落在第一个门洞内侧，避免从入口另一侧横穿整间房。
 if (stage3d) {
   const plan = buildFloorPlan(def.building, roomFloor(currentRoom));
   const room = plan?.byId[currentRoom] ?? null;
@@ -5682,7 +6174,15 @@ if (stage3d) {
   faceNextExit();
 }
 loop = startBuildingFrame({ update: updateWorld, render: renderWorld, hud: hudTick });
-if (isLesson) {
+if (isRescueLab) {
+  playIntro();
+  const introTitle = document.querySelector('#cinema-intro b');
+  const introSub = document.querySelector('#cinema-intro span');
+  if (introTitle) introTitle.textContent = '202 救援实验';
+  if (introSub) introSub.textContent = '开门 → 搜索或直接救援 → 带到 202 门口交接';
+  addLog('202 救援实验：无强制顺序；所有居民在 202 门口交接，无需返回一层。', 'info');
+  updateHud();
+} else if (isLesson) {
   // 教学关不做课前测，直接进入身份简报。
   playIntro();
   if (smokeTrainingMode) {

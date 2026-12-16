@@ -1,0 +1,85 @@
+import { describe, expect, it } from 'vitest';
+import {
+  evaluateRescueLab,
+  rescueLabGuidance,
+  type RescueLabEvidence,
+  type RescueLabResident,
+} from '../src/app/rescueLab';
+
+function resident(id: string, patch: Partial<RescueLabResident> = {}): RescueLabResident {
+  return { id, health: 1, dead: false, rescued: false, escorted: false, hidden: false, ...patch };
+}
+
+const evidence: RescueLabEvidence = {
+  doorOpened: false,
+  lowStanceSeconds: 0,
+  searchCount: 0,
+  firstConfirmAt: null,
+  secondConfirmAt: null,
+};
+
+describe('202 救援实验结局', () => {
+  it('玩家倒地立即失败，即使居民已全部救出', () => {
+    const result = evaluateRescueLab({
+      elapsed: 80,
+      air: 0.2,
+      downed: true,
+      residents: [resident('a', { rescued: true }), resident('b', { rescued: true })],
+      evidence,
+    });
+    expect(result.status).toBe('failed');
+    expect(result.title).toContain('烟热');
+  });
+
+  it('两人交接后完成；全部死亡则失败；一死一获救为部分成功', () => {
+    const both = evaluateRescueLab({
+      elapsed: 70, air: 0.3, downed: false,
+      residents: [resident('a', { rescued: true }), resident('b', { rescued: true })], evidence,
+    });
+    expect(both.status).toBe('complete');
+    expect(both.rescued).toBe(2);
+
+    const allLost = evaluateRescueLab({
+      elapsed: 70, air: 0.3, downed: false,
+      residents: [resident('a', { dead: true }), resident('b', { dead: true })], evidence,
+    });
+    expect(allLost.status).toBe('failed');
+
+    const partial = evaluateRescueLab({
+      elapsed: 70, air: 0.3, downed: false,
+      residents: [resident('a', { rescued: true }), resident('b', { dead: true })], evidence,
+    });
+    expect(partial.status).toBe('partial');
+    expect(partial.rescued).toBe(1);
+    expect(partial.lost).toBe(1);
+  });
+
+  it('仍有等待救援者时继续，不因一人死亡提前结束', () => {
+    const result = evaluateRescueLab({
+      elapsed: 45, air: 0.5, downed: false,
+      residents: [resident('a', { rescued: true }), resident('b', { health: 0.3 })], evidence,
+    });
+    expect(result.status).toBe('playing');
+    expect(result.waiting).toBe(1);
+  });
+
+  it('复盘使用本局空气、搜索和低姿事实，不生成固定满分评语', () => {
+    const result = evaluateRescueLab({
+      elapsed: 95, air: 0.12, downed: false,
+      residents: [resident('a', { rescued: true }), resident('b', { rescued: true })],
+      evidence: { ...evidence, lowStanceSeconds: 2, searchCount: 0, secondConfirmAt: 90 },
+    });
+    expect(result.review.some((item) => item.title.includes('空气'))).toBe(true);
+    expect(result.review.some((item) => item.body.includes('低姿'))).toBe(true);
+    expect(result.review.every((item) => item.body.length > 20)).toBe(true);
+  });
+});
+
+describe('现场目标提示', () => {
+  it('按开门、搜索、救人和交接状态给出当前下一步', () => {
+    expect(rescueLabGuidance('corridor-F1', [], evidence)).toContain('202');
+    expect(rescueLabGuidance('room-202-F1', [resident('a'), resident('b', { hidden: true })], { ...evidence, doorOpened: true })).toContain('敲击声');
+    expect(rescueLabGuidance('room-202-F1', [resident('a', { escorted: true }), resident('b', { hidden: true })], { ...evidence, doorOpened: true })).toContain('门口');
+    expect(rescueLabGuidance('room-202-F1', [resident('a', { rescued: true }), resident('b')], { ...evidence, doorOpened: true, firstConfirmAt: 20 })).toContain('另一名');
+  });
+});
