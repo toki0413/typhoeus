@@ -5,7 +5,16 @@
 
 import type { RescueLabReviewItem } from './rescueLab';
 
-export type LabCrewPhase = 'idle' | 'relay' | 'blocked' | 'done';
+export type LabCrewPhase =
+  | 'idle'
+  | 'relay'
+  | 'blocked'
+  | 'closing'
+  | 'searching'
+  | 'done';
+
+/** 班组能执行的指令；回执由调用方转成日志、无线电和面板文案。 */
+export type LabCrewCommand = 'relay' | 'close' | 'search';
 
 export interface LabCrewHoldState {
   /** 玩家是否让班组在 202 门口守门。 */
@@ -20,11 +29,13 @@ export interface LabCrewState {
   phase: LabCrewPhase;
   /** 正在接应的居民；idle/done 时为 null。 */
   residentId: string | null;
-  /** 当前接应已经推进的模拟秒数。 */
+  /** 当前指令已经推进的模拟秒数。 */
   elapsed: number;
   /** 本局已接手的居民数。 */
   handoffs: number;
   hold: LabCrewHoldState;
+  /** 搜索指令要确认的扇区数；其它指令为 0。 */
+  searchTotal?: number;
 }
 
 export const LAB_CREW_SMOKE_LIMIT = 0.45;
@@ -36,6 +47,15 @@ export const LAB_CREW_SECONDS = 2.5;
 export const LAB_CREW_CLOSE_SMOKE = 0.3;
 /** 玩家回到门口后，班组冷却门板再开门的时间。 */
 export const LAB_CREW_OPEN_DELAY = 1.2;
+/** 班组从接到关门指令到把门关上的时间。 */
+export const LAB_CREW_CLOSE_SECONDS = 1.2;
+/** 班组确认一个扇区所需时间。 */
+export const LAB_CREW_SEARCH_SECONDS = 1.6;
+
+/** 班组是否正在执行指令；忙碌时不接受新指令，避免任务互相打断。 */
+export function labCrewBusy(state: LabCrewState): boolean {
+  return state.phase !== 'idle' && state.phase !== 'done';
+}
 
 export function createLabCrewState(): LabCrewState {
   return {
@@ -49,7 +69,7 @@ export function createLabCrewState(): LabCrewState {
 
 /** 开/关守门指令；接应进行中不允许切换，避免任务互相打断。 */
 export function setLabCrewHold(state: LabCrewState, active: boolean): LabCrewState {
-  if (state.phase === 'relay' || state.phase === 'blocked') return state;
+  if (labCrewBusy(state)) return state;
   return {
     ...state,
     hold: {
@@ -123,7 +143,7 @@ export function stepLabCrewHold(
 
 /** 守门按钮文案。 */
 export function labCrewHoldLabel(state: LabCrewState): string {
-  if (state.phase === 'relay' || state.phase === 'blocked') return '班组正在接应';
+  if (labCrewBusy(state)) return '班组正在执行指令';
   return state.hold.active ? '取消班组守门' : '班组守门（烟高自动关门）';
 }
 
@@ -133,36 +153,92 @@ export function orderLabCrewRelay(
   residentId: string,
   smoke: number
 ): LabCrewState {
-  if (state.phase === 'relay' || state.phase === 'blocked') return state;
+  if (labCrewBusy(state)) return state;
   return {
     ...state,
     phase: smoke >= LAB_CREW_SMOKE_LIMIT ? 'blocked' : 'relay',
     residentId,
     elapsed: 0,
+    searchTotal: 0,
+  };
+}
+
+/** 关门指令：班组走到门口把 202 门关上，执行需要时间，完成后由调用方回执。 */
+export function orderLabCrewClose(state: LabCrewState): LabCrewState {
+  if (labCrewBusy(state)) return state;
+  return {
+    ...state,
+    phase: 'closing',
+    residentId: null,
+    elapsed: 0,
+    searchTotal: 0,
+  };
+}
+
+/** 搜索指令：班组逐个确认未覆盖的扇区，数量决定执行时间。 */
+export function orderLabCrewSearch(state: LabCrewState, sectorCount: number): LabCrewState {
+  if (labCrewBusy(state) || sectorCount <= 0) return state;
+  return {
+    ...state,
+    phase: 'searching',
+    residentId: null,
+    elapsed: 0,
+    searchTotal: sectorCount,
   };
 }
 
 export interface LabCrewStep {
   state: LabCrewState;
-  /** 完成的居民 id；null 表示还没完成。 */
+  /** 完成的居民 id；null 表示不是接应完成。 */
   completedId: string | null;
+  /** 本步完成的指令；null 表示还没完成。 */
+  completedCommand: LabCrewCommand | null;
   /** 本步是否因烟量被挡住。 */
   blocked: boolean;
 }
 
 export function stepLabCrew(state: LabCrewState, dt: number, smoke: number): LabCrewStep {
-  if (!state.residentId || state.phase === 'idle' || state.phase === 'done') {
-    return { state, completedId: null, blocked: false };
+  if (state.phase === 'idle' || state.phase === 'done') {
+    return { state, completedId: null, completedCommand: null, blocked: false };
+  }
+  if (state.phase === 'closing') {
+    const elapsed = state.elapsed + Math.max(0, dt);
+    if (elapsed >= LAB_CREW_CLOSE_SECONDS) {
+      return {
+        state: { ...state, phase: 'idle', elapsed: 0 },
+        completedId: null,
+        completedCommand: 'close',
+        blocked: false,
+      };
+    }
+    return { state: { ...state, elapsed }, completedId: null, completedCommand: null, blocked: false };
+  }
+  if (state.phase === 'searching') {
+    const total = Math.max(1, state.searchTotal ?? 1);
+    const elapsed = state.elapsed + Math.max(0, dt);
+    if (elapsed >= total * LAB_CREW_SEARCH_SECONDS) {
+      return {
+        state: { ...state, phase: 'idle', elapsed: 0, searchTotal: 0 },
+        completedId: null,
+        completedCommand: 'search',
+        blocked: false,
+      };
+    }
+    return { state: { ...state, elapsed }, completedId: null, completedCommand: null, blocked: false };
+  }
+  if (!state.residentId) {
+    return { state, completedId: null, completedCommand: null, blocked: false };
   }
   if (smoke >= LAB_CREW_SMOKE_LIMIT) {
     return {
       state: state.phase === 'blocked' ? state : { ...state, phase: 'blocked' },
       completedId: null,
+      completedCommand: null,
       blocked: true,
     };
   }
   if (state.phase === 'blocked' && smoke > LAB_CREW_SMOKE_RESUME) {
-    return { state, completedId: null, blocked: true };
+    return { state, completedId: null, completedCommand: null, blocked: true };
   }
   const elapsed = state.elapsed + Math.max(0, dt);
   if (elapsed >= LAB_CREW_SECONDS) {
@@ -175,16 +251,22 @@ export function stepLabCrew(state: LabCrewState, dt: number, smoke: number): Lab
         handoffs: state.handoffs + 1,
       },
       completedId: state.residentId,
+      completedCommand: 'relay',
       blocked: false,
     };
   }
-  return { state: { ...state, phase: 'relay', elapsed }, completedId: null, blocked: false };
+  return {
+    state: { ...state, phase: 'relay', elapsed },
+    completedId: null,
+    completedCommand: null,
+    blocked: false,
+  };
 }
 
 /** 居民被放下、救出或玩家离开门口时取消当前指令。 */
 export function cancelLabCrew(state: LabCrewState): LabCrewState {
-  if (state.phase === 'relay' || state.phase === 'blocked') {
-    return { ...state, phase: 'idle', residentId: null, elapsed: 0 };
+  if (state.phase !== 'idle' && state.phase !== 'done') {
+    return { ...state, phase: 'idle', residentId: null, elapsed: 0, searchTotal: 0 };
   }
   return state;
 }
@@ -195,6 +277,12 @@ export function labCrewText(state: LabCrewState, residentName: string): string {
   }
   if (state.phase === 'blocked') {
     return '班组：楼梯口被烟阻挡，先关门控烟';
+  }
+  if (state.phase === 'closing') {
+    return '班组：正在门口关门…';
+  }
+  if (state.phase === 'searching') {
+    return '班组：正在搜索 202…';
   }
   if (state.hold.active) {
     if (state.hold.closed) {
@@ -234,4 +322,121 @@ export function labCrewHoldReview(input: {
     }；这段等待是冷却，不是卡住——直接拉开热门，回燃风险会重新出现。`,
     tone: 'good',
   };
+}
+
+/** 复盘里的班组指令结论：代劳完成了什么、哪些位置仍无法确认。 */
+export function labCrewOrderReview(input: {
+  closeOrders: number;
+  searches: number;
+  uncertain: string[];
+}): RescueLabReviewItem | null {
+  if (input.closeOrders <= 0 && input.searches <= 0) return null;
+  const parts: string[] = [];
+  if (input.closeOrders > 0) parts.push(`关门 ${input.closeOrders} 次`);
+  if (input.searches > 0) parts.push(`搜索 ${input.searches} 次`);
+  const uncertain = input.uncertain.filter(Boolean);
+  return {
+    title: `班组指令：完成${parts.join('、')}`,
+    body: uncertain.length
+      ? `你把动作交给班组执行，指令有执行时间也有回报。但班组只能确认视线范围，${uncertain.join(
+          '、'
+        )}仍被家具或遮挡物挡住，需要本人靠近确认——代劳不等于确认。`
+      : '你把关门和搜索交给班组执行，指令有执行时间也有回报。代劳能节省时间，但关键判断仍要自己确认结果，而不是只看“已下达”。',
+    tone: uncertain.length ? 'info' : 'good',
+  };
+}
+
+/** 指令交互文案；放在按需加载的运行时里，避免撑大建筑主包。 */
+export interface LabCrewMessage {
+  log: string;
+  tone: 'info' | 'ok' | 'danger';
+  caption?: string;
+  /** 字幕说话人；缺省按无线电回报显示。 */
+  speaker?: string;
+  receipt?: string;
+}
+
+/** 下达指令时的接受/拒绝理由。 */
+export function labCrewCommandMessage(
+  command: LabCrewCommand,
+  reason: 'accepted' | 'busy' | 'closed' | 'no-target' | 'door-closed' | 'smoke',
+  count = 0
+): LabCrewMessage {
+  if (reason === 'accepted') {
+    return command === 'close'
+      ? {
+          log: '已下达关门指令：班组去关 202 门，等回报。',
+          tone: 'info',
+          caption: '班组去关门，注意等回报。',
+          speaker: '消防员',
+        }
+      : {
+          log: `已下达搜索指令：班组确认 ${count} 个扇区，等回报。`,
+          tone: 'info',
+          caption: '班组去搜索，注意等回报。',
+          speaker: '消防员',
+        };
+  }
+  if (reason === 'busy') {
+    return { log: '班组正在执行其它指令，等回报后再下达。', tone: 'danger' };
+  }
+  if (reason === 'closed') {
+    return { log: '202 门已经是关着的，班组无需再关。', tone: 'info' };
+  }
+  if (reason === 'door-closed') {
+    return {
+      log: '202 门关着，班组无法进入搜索；先开门再下达搜索指令。',
+      tone: 'danger',
+      receipt: '202 门关着，班组无法进入搜索。',
+    };
+  }
+  if (reason === 'no-target') {
+    return { log: '班组回报：没有未确认的扇区。', tone: 'info' };
+  }
+  return command === 'close'
+    ? {
+        log: '走廊烟量过高，班组无法靠近门口；先自己关门或等烟降下来。',
+        tone: 'danger',
+        caption: '班组回报：烟太大，到不了门口。',
+        receipt: '烟太大，班组到不了门口。',
+      }
+    : {
+        log: '走廊烟量过高，班组无法进入 202 搜索；先关门控烟。',
+        tone: 'danger',
+        caption: '班组回报：烟太大，无法进入搜索。',
+        receipt: '烟太大，班组无法进入搜索。',
+      };
+}
+
+/** 搜索完成后的回执：能确认的扇区与仍被遮挡的扇区分开说。 */
+export function labCrewSearchReport(
+  confirmed: string[],
+  uncertain: string[]
+): LabCrewMessage {
+  const confirmedText = confirmed.length > 0 ? `已确认 ${confirmed.join('、')}` : '';
+  const uncertainText = uncertain.length > 0 ? `${uncertain.join('、')}有敲击声，无法确认` : '';
+  const text = [confirmedText, uncertainText].filter(Boolean).join('；') || '没有需要确认的扇区';
+  return {
+    log: `班组搜索回报：${text}。`,
+    tone: uncertain.length > 0 ? 'danger' : 'ok',
+    caption: `班组回报：${text}。`,
+    receipt: `${text}。`,
+  };
+}
+
+/** 关门指令完成后的回执。 */
+export function labCrewCloseReport(alreadyClosed = false): LabCrewMessage {
+  return alreadyClosed
+    ? {
+        log: '班组回报：202 门已经关着。',
+        tone: 'info',
+        caption: '班组回报：门已经关着。',
+        receipt: '202 门已经关着，指令完成。',
+      }
+    : {
+        log: '班组按指令关闭 202 门，切断烟流。',
+        tone: 'ok',
+        caption: '班组回报：202 门已关闭。',
+        receipt: '202 门已关闭。',
+      };
 }

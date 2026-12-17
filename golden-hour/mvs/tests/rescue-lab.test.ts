@@ -229,6 +229,26 @@ describe('202 救援实验结局', () => {
     expect(titles.some((title) => title.includes('漏查'))).toBe(true);
     expect(titles.some((title) => title.includes('忽略无线电') || title.includes('没行动'))).toBe(true);
   });
+
+  it('班组指令写进复盘，并说明代劳不等于确认', () => {
+    const result = evaluateRescueLab({
+      elapsed: 60, air: 0.4, downed: false,
+      residents: [resident('a', { rescued: true })],
+      evidence: {
+        ...evidence,
+        doorOpened: true,
+        crewCloseOrders: 1,
+        crewSearches: 1,
+        crewUncertain: ['柜侧与床沿'],
+      },
+    });
+    const item = result.review.find((entry) => entry.title.includes('班组指令'));
+    expect(item?.title).toContain('关门 1 次');
+    expect(item?.title).toContain('搜索 1 次');
+    expect(item?.body).toContain('柜侧与床沿');
+    expect(item?.body).toContain('代劳不等于确认');
+    expect(item?.tone).toBe('info');
+  });
 });
 
 describe('现场目标提示', () => {

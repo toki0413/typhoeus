@@ -219,12 +219,16 @@ describe('救援实验结局面板', () => {
     const residents = document.getElementById('residents')!;
     const onCrewOrder = vi.fn();
     const onCrewHold = vi.fn();
+    const onCrewClose = vi.fn();
+    const onCrewSearch = vi.fn();
     const panel = createRescueLabPanel(document, root, {
       residentList: residents,
       onRestore: vi.fn(),
       onRestart: vi.fn(),
       onCrewOrder,
       onCrewHold,
+      onCrewClose,
+      onCrewSearch,
     });
     panel.update({
       guidance: '继续',
@@ -232,10 +236,15 @@ describe('救援实验结局面板', () => {
       crewOrder: true,
       crewHold: '班组守门（烟高自动关门）',
       crewHoldAvailable: true,
+      crewCloseAvailable: true,
+      crewSearchAvailable: true,
     });
     const line = root.querySelector<HTMLElement>('[data-rescue-lab-crew]')!;
     const button = root.querySelector<HTMLButtonElement>('[data-lab-crew]')!;
     const holdButton = root.querySelector<HTMLButtonElement>('[data-lab-hold]')!;
+    const commandRow = root.querySelector<HTMLElement>('[data-lab-crew-commands]')!;
+    const closeButton = root.querySelector<HTMLButtonElement>('[data-lab-close]')!;
+    const searchButton = root.querySelector<HTMLButtonElement>('[data-lab-search]')!;
     expect(line.hidden).toBe(false);
     expect(line.textContent).toContain('接应');
     expect(button.hidden).toBe(false);
@@ -245,6 +254,15 @@ describe('救援实验结局面板', () => {
     expect(holdButton.textContent).toContain('守门');
     holdButton.click();
     expect(onCrewHold).toHaveBeenCalledTimes(1);
+    expect(commandRow.hidden).toBe(false);
+    expect(closeButton.hidden).toBe(false);
+    expect(closeButton.textContent).toContain('关门');
+    closeButton.click();
+    expect(onCrewClose).toHaveBeenCalledTimes(1);
+    expect(searchButton.hidden).toBe(false);
+    expect(searchButton.textContent).toContain('搜索');
+    searchButton.click();
+    expect(onCrewSearch).toHaveBeenCalledTimes(1);
     panel.update({
       guidance: '继续',
       crew: '班组：守门中 · 已关门控烟',
@@ -257,6 +275,9 @@ describe('救援实验结局面板', () => {
     panel.update({ guidance: '继续', crew: '班组：楼梯口待命', crewHoldAvailable: false });
     expect(button.hidden).toBe(true);
     expect(holdButton.hidden).toBe(true);
+    expect(closeButton.hidden).toBe(true);
+    expect(searchButton.hidden).toBe(true);
+    expect(commandRow.hidden).toBe(true);
   });
 
   it('进行中只渲染引导和居民列表，不显示旧路线或常驻回溯按钮', () => {

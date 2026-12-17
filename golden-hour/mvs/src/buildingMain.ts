@@ -191,7 +191,7 @@ import type {
 import type { LabSector } from './app/rescueLabSectors';
 import type { LabDoorState } from './app/rescueLabDoor';
 import type { LabRadioState } from './app/rescueLabRadio';
-import type { LabCrewState } from './app/rescueLabCrew';
+import type { LabCrewMessage, LabCrewState } from './app/rescueLabCrew';
 
 /** 仅实验模式加载的代码块；普通建筑与课程不下载这些界面和复盘逻辑。 */
 type RescueLabRuntime = typeof import('./app/rescueLabRuntime');
@@ -318,6 +318,15 @@ if (stage3d) {
             closedSeconds: +(labEvidence.crewHoldClosedSeconds ?? 0).toFixed(2),
             reopenDelay: +(labEvidence.crewReopenDelay ?? 0).toFixed(2),
             waiting: +labCrewWait.toFixed(2),
+          }
+        : null,
+      /** 班组指令回执与复盘事实：完成的关门/搜索次数、无法确认的扇区。 */
+      labOrders: isRescueLab
+        ? {
+            closeOrders: labEvidence.crewCloseOrders ?? 0,
+            searches: labEvidence.crewSearches ?? 0,
+            uncertain: [...(labEvidence.crewUncertain ?? [])],
+            receipt: labCrewReceipt && labElapsed < labCrewReceiptUntil ? labCrewReceipt : '',
           }
         : null,
     }),
@@ -688,6 +697,13 @@ let labCrew: LabCrewState = {
 };
 /** 玩家在门口等待班组冷却门板的累计秒数；只用于复盘事实，不参与状态机。 */
 let labCrewWait = 0;
+/** 班组指令回执：在模拟时间内短暂覆盖面板上的班组行，形成“指令—执行—回报”闭环。 */
+let labCrewReceipt = '';
+let labCrewReceiptUntil = 0;
+function setLabCrewReceipt(text: string, seconds = 6): void {
+  labCrewReceipt = text;
+  labCrewReceiptUntil = labElapsed + seconds;
+}
 
 function labFeedbackResident(item: ResidentState): RescueLabFeedbackResident {
   return {
@@ -794,6 +810,9 @@ function restoreLabCheckpoint(kind: RescueLabCheckpointKind): void {
     delete labEvidence.crewHoldClosedCount;
     delete labEvidence.crewHoldClosedSeconds;
     delete labEvidence.crewReopenDelay;
+    delete labEvidence.crewCloseOrders;
+    delete labEvidence.crewSearches;
+    delete labEvidence.crewUncertain;
     labEvidence.doorCooledSeconds = 0;
     labEvidence.corridorSmokePeak = 0;
   }
@@ -814,6 +833,8 @@ function restoreLabCheckpoint(kind: RescueLabCheckpointKind): void {
       };
   if (!labCrew.hold) labCrew = { ...labCrew, hold: { active: false, closed: false, cooling: 0 } };
   labCrewWait = 0;
+  labCrewReceipt = '';
+  labCrewReceiptUntil = 0;
   lessonSearchedPoints.clear();
   for (const id of checkpoint.search.searchedPointIds) lessonSearchedPoints.add(id);
   usedProps.clear();
@@ -1765,8 +1786,11 @@ function labDoorAnyNear(): boolean {
   return labDoorPointIn(LAB_ROOM) || labDoorPointIn(LAB_CORRIDOR);
 }
 
-/** 关门控烟：切断烟流，但门内重新进入缺氧闷烧，再开门要重新评估回燃。 */
-function closeLab202Door(byCrew = false): void {
+/**
+ * 关门控烟：切断烟流，但门内重新进入缺氧闷烧，再开门要重新评估回燃。
+ * byCrew 区分“烟量触发”与“班组按指令执行”，日志与回执不同。
+ */
+function closeLab202Door(byCrew = false, ordered = false): void {
   const link = lab202Link();
   if (!link) return;
   const a = def.building.rooms[link.a]?.room;
@@ -1777,11 +1801,13 @@ function closeLab202Door(byCrew = false): void {
   labEvidence.doorClosedCount = (labEvidence.doorClosedCount ?? 0) + 1;
   stage3d?.setDoors([...openedLinks]);
   audio.cue('door');
-  if (byCrew) {
+  // 班组按指令关门的回执由 stepLabCrewSim 统一应用，这里只处理烟量触发与玩家手动关门。
+  if (byCrew && !ordered) {
     labEvidence.crewHoldClosedCount = (labEvidence.crewHoldClosedCount ?? 0) + 1;
     addLog('班组按烟量关闭 202 门，切断烟流。', 'ok');
+    setLabCrewReceipt('烟量到警戒线，已关门控烟。');
     showCaption('无线电', '走廊烟量高，班组关门控烟。');
-  } else {
+  } else if (!byCrew) {
     addLog('202 门已关闭：烟流被切断，门内重新闷烧。', 'ok');
     showCaption('消防员', '门关上了，烟流被切断；再开门前先看门温。');
   }
@@ -1815,8 +1841,8 @@ function crewOpenDoor(): void {
 /** 切换班组守门：烟高时自动关门，玩家回到门口后冷却再开。 */
 function toggleLabCrewHold(): void {
   if (!isRescueLab || !labRuntime) return;
-  if (labCrew.phase === 'relay' || labCrew.phase === 'blocked') {
-    addLog('班组正在接应，先完成交接再切换守门。', 'danger');
+  if (labRuntime.labCrewBusy(labCrew)) {
+    addLog('班组正在执行指令，等回报后再切换守门。', 'danger');
     return;
   }
   const wasClosed = labCrew.hold.closed;
@@ -1836,6 +1862,61 @@ function toggleLabCrewHold(): void {
   updateHud();
 }
 
+/** 班组空闲时才接受新指令；烟量过高时连门口都无法靠近。 */
+function labCrewCommandable(): boolean {
+  if (!labRuntime) return false;
+  return !labRuntime.labCrewBusy(labCrew);
+}
+
+function labCrewSmokeBlocked(): boolean {
+  if (!labRuntime) return false;
+  return labRuntime.labCorridorSmoke(def.building).smoke >= labRuntime.LAB_CREW_SMOKE_LIMIT;
+}
+
+/** 把按需加载模块里的指令文案落到日志、字幕与面板回执上。 */
+function applyLabCrewMessage(message: LabCrewMessage): void {
+  addLog(message.log, message.tone);
+  if (message.caption) showCaption(message.speaker ?? '无线电', message.caption);
+  if (message.receipt) setLabCrewReceipt(message.receipt);
+}
+
+/** 指令：班组去把 202 门关上，完成后由无线电回执。 */
+function orderLabCrewClose(): void {
+  if (!isRescueLab || !labRuntime) return;
+  const reason = !labCrewCommandable()
+    ? 'busy'
+    : !roomOf(LAB_ROOM).openings.door.open
+      ? 'closed'
+      : labCrewSmokeBlocked()
+        ? 'smoke'
+        : 'accepted';
+  applyLabCrewMessage(labRuntime.labCrewCommandMessage('close', reason));
+  if (reason !== 'accepted') return;
+  labCrew = labRuntime.orderLabCrewClose(labCrew);
+  labCrewReceipt = '';
+  updateHud();
+}
+
+/** 指令：班组搜索尚未确认的扇区；遮挡位置仍会回报“无法确认”。 */
+function orderLabCrewSearch(): void {
+  if (!isRescueLab || !labRuntime) return;
+  const missed = labRuntime.labSectorCoverage(lessonSearchedPoints).missed;
+  const reason = !labCrewCommandable()
+    ? 'busy'
+    : missed.length === 0
+      ? 'no-target'
+      : !roomOf(LAB_ROOM).openings.door.open
+        ? 'door-closed'
+        : labCrewSmokeBlocked()
+          ? 'smoke'
+          : 'accepted';
+  applyLabCrewMessage(labRuntime.labCrewCommandMessage('search', reason, missed.length));
+  if (reason !== 'accepted') return;
+  labCrew = labRuntime.orderLabCrewSearch(labCrew, missed.length);
+  labCrewReceipt = '';
+  updateHud();
+}
+
 /** 实验烟流：开门把 202 的烟带进走廊；关门后走廊缓慢排烟。 */
 function stepLabFlow(dt: number): void {
   if (!isRescueLab || !labRuntime) return;
@@ -1845,6 +1926,38 @@ function stepLabFlow(dt: number): void {
   if (roomOf(LAB_ROOM).openings.door.open) {
     labEvidence.doorOpenSeconds = (labEvidence.doorOpenSeconds ?? 0) + dt;
   }
+}
+
+/** 班组搜索回报：能确认的扇区直接标为已覆盖；遮挡处只提示，不替玩家确认。 */
+function completeLabCrewSearch(): void {
+  if (!labRuntime || !crowd) return;
+  const missed = labRuntime.labSectorCoverage(lessonSearchedPoints).missed;
+  const uncertain: LabSector[] = [];
+  const confirmed: LabSector[] = [];
+  for (const sector of missed) {
+    const hidden = crowd.residents.some(
+      (item) =>
+        item.hidden &&
+        !item.dead &&
+        !item.rescued &&
+        Math.hypot(item.x - sector.x, item.z - sector.z) <= sector.radius
+    );
+    (hidden ? uncertain : confirmed).push(sector);
+  }
+  for (const sector of confirmed) lessonSearchedPoints.add(sector.id);
+  labEvidence.crewSearches = (labEvidence.crewSearches ?? 0) + 1;
+  if (uncertain.length > 0) {
+    labEvidence.crewUncertain = [
+      ...new Set([...(labEvidence.crewUncertain ?? []), ...uncertain.map((sector) => sector.blind)]),
+    ];
+  }
+  applyLabCrewMessage(
+    labRuntime.labCrewSearchReport(
+      confirmed.map((sector) => sector.blind),
+      uncertain.map((sector) => sector.blind)
+    )
+  );
+  updateHud();
 }
 
 /** 班组接应：把居民带到门口后交给队员，玩家可以立即返回。 */
@@ -1883,6 +1996,18 @@ function stepLabCrewSim(dt: number): void {
   }
   const step = labRuntime.stepLabCrew(labCrew, dt, smoke);
   labCrew = step.state;
+  if (step.completedCommand === 'close') {
+    labEvidence.crewCloseOrders = (labEvidence.crewCloseOrders ?? 0) + 1;
+    const wasOpen = roomOf(LAB_ROOM).openings.door.open;
+    if (wasOpen) closeLab202Door(true, true);
+    applyLabCrewMessage(labRuntime.labCrewCloseReport(!wasOpen));
+    updateHud();
+    return;
+  }
+  if (step.completedCommand === 'search') {
+    completeLabCrewSearch();
+    return;
+  }
   if (!step.completedId) return;
   // 玩家已经把居民带到门口，班组接手后由队员完成交接。
   const result = confirmResident(crowd, step.completedId, {
@@ -1901,7 +2026,7 @@ function stepLabCrewSim(dt: number): void {
 /** 只有把居民带到 202 门口、且班组空闲时才能下达接应。 */
 function labCrewOrderable(): string | null {
   if (!isRescueLab || !labRuntime || !crowd) return null;
-  if (labCrew.phase === 'relay' || labCrew.phase === 'blocked') return null;
+  if (labRuntime.labCrewBusy(labCrew)) return null;
   const escorted = crowd.residents.find(
     (item) => item.escorted && !item.rescued && !item.dead
   );
@@ -1917,6 +2042,7 @@ function orderLabCrew(): void {
   if (!id || !labRuntime) return;
   const smoke = labRuntime.labCorridorSmoke(def.building).smoke;
   labCrew = labRuntime.orderLabCrewRelay(labCrew, id, smoke);
+  labCrewReceipt = '';
   addLog(
     labCrew.phase === 'blocked'
       ? '班组在楼梯口被烟挡住，先关门控烟。'
@@ -1945,7 +2071,10 @@ function labCrewVisual(): { x: number; z: number; visible: boolean; waiting: boo
   const stairEntry = portIn(stairLink);
   if (!doorEntry || !stairEntry) return null;
   const point =
-    labCrew.phase === 'relay' || labCrew.hold.active
+    labCrew.phase === 'relay' ||
+    labCrew.phase === 'closing' ||
+    labCrew.phase === 'searching' ||
+    labCrew.hold.active
       ? entryPoint(plan, doorEntry, 1.1)
       : entryPoint(plan, stairEntry, 1.2);
   return {
@@ -2615,6 +2744,8 @@ if (isRescueLab) {
         onRestart: restartRescueLab,
         onCrewOrder: orderLabCrew,
         onCrewHold: toggleLabCrewHold,
+        onCrewClose: orderLabCrewClose,
+        onCrewSearch: orderLabCrewSearch,
       });
     }
     ensureLabDoorCheckpoint();
@@ -5409,14 +5540,22 @@ function updateHud(): void {
       flowTone: labRuntime.labSmokeLevel(flow.smoke),
       radio: labRadioLine,
       radioTone: labRadioTone,
-      crew: labRuntime.labCrewText(
-        labCrew,
-        crewResident ? residentDisplayName(crewResident) : ''
-      ),
+      crew:
+        labCrewReceipt && labElapsed < labCrewReceiptUntil
+          ? `班组回报：${labCrewReceipt}`
+          : labRuntime.labCrewText(
+              labCrew,
+              crewResident ? residentDisplayName(crewResident) : ''
+            ),
       crewOrder: Boolean(crewOrderId),
       crewHold: labRuntime.labCrewHoldLabel(labCrew),
       crewHoldActive: labCrew.hold.active,
-      crewHoldAvailable: labCrew.phase !== 'relay' && labCrew.phase !== 'blocked',
+      crewHoldAvailable: !labRuntime.labCrewBusy(labCrew),
+      crewCloseAvailable:
+        !labRuntime.labCrewBusy(labCrew) && roomOf(LAB_ROOM).openings.door.open,
+      crewSearchAvailable:
+        !labRuntime.labCrewBusy(labCrew) &&
+        labRuntime.labSectorCoverage(lessonSearchedPoints).missed.length > 0,
     });
     if (
       !labDoorWarned &&

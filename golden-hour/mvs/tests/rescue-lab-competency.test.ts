@@ -80,6 +80,8 @@ describe('202 能力画像', () => {
     expect(
       skill({ ...base, crewHoldUsed: true, crewHoldClosedCount: 1 }, 'crew-coordination')?.status
     ).toBe('pending');
+    const delegated = skill({ ...base, crewSearches: 1 }, 'crew-coordination');
+    expect(delegated?.detail).toContain('班组指令');
   });
 });
 

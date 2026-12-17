@@ -89,6 +89,10 @@ export interface RescueLabPanelOptions {
   onCrewOrder?: () => void;
   /** 切换班组守门（烟高自动关门）。 */
   onCrewHold?: () => void;
+  /** 指令：班组去关 202 门。 */
+  onCrewClose?: () => void;
+  /** 指令：班组搜索未确认的扇区。 */
+  onCrewSearch?: () => void;
 }
 
 export interface RescueLabPanelUpdate {
@@ -113,6 +117,9 @@ export interface RescueLabPanelUpdate {
   crewHold?: string;
   crewHoldActive?: boolean;
   crewHoldAvailable?: boolean;
+  /** 班组指令按钮：班组忙碌时隐藏，避免打断当前任务。 */
+  crewCloseAvailable?: boolean;
+  crewSearchAvailable?: boolean;
 }
 
 /** 复盘平面图上的居民位置；state 决定颜色。 */
@@ -192,6 +199,9 @@ function ensureStyles(doc: Document): void {
     .rescue-lab-crew-order[hidden] { display: none; }
     .rescue-lab-crew-order:disabled { opacity: .4; cursor: default; }
     .rescue-lab-crew-order.active { border-color: #6fbf9a; color: #a9dcc4; background: rgba(111,191,154,.08); }
+    .rescue-lab-crew-row { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; margin: 7px 0 2px; }
+    .rescue-lab-crew-row[hidden] { display: none; }
+    .rescue-lab-crew-row .rescue-lab-crew-order { width: 100%; margin: 0; }
     body.rescue-lab-mode.lab-smoke-warn::after,
     body.rescue-lab-mode.lab-smoke-heavy::after { content: ''; position: fixed; inset: 0; z-index: 2; pointer-events: none; }
     body.rescue-lab-mode.lab-smoke-warn::after { background: radial-gradient(ellipse at center, rgba(18,20,22,0) 45%, rgba(18,20,22,.34) 100%); }
@@ -361,6 +371,10 @@ export function createRescueLabPanel(
     <p class="rescue-lab-crew" data-rescue-lab-crew hidden></p>
     <button type="button" class="rescue-lab-crew-order" data-lab-crew hidden>交给班组接应</button>
     <button type="button" class="rescue-lab-crew-order" data-lab-hold hidden>班组守门（烟高自动关门）</button>
+    <div class="rescue-lab-crew-row" data-lab-crew-commands hidden>
+      <button type="button" class="rescue-lab-crew-order" data-lab-close hidden>班组关门控烟</button>
+      <button type="button" class="rescue-lab-crew-order" data-lab-search hidden>班组搜索 202</button>
+    </div>
     <p class="rescue-lab-coverage" data-rescue-lab-coverage></p>
     <p class="rescue-lab-warning" data-rescue-lab-warning role="status" aria-live="polite" hidden></p>
     <div data-rescue-lab-residents></div>
@@ -377,8 +391,13 @@ export function createRescueLabPanel(
   const crewLine = root.querySelector<HTMLElement>('[data-rescue-lab-crew]')!;
   const crewButton = root.querySelector<HTMLButtonElement>('[data-lab-crew]')!;
   const holdButton = root.querySelector<HTMLButtonElement>('[data-lab-hold]')!;
+  const commandRow = root.querySelector<HTMLElement>('[data-lab-crew-commands]')!;
+  const closeButton = root.querySelector<HTMLButtonElement>('[data-lab-close]')!;
+  const searchButton = root.querySelector<HTMLButtonElement>('[data-lab-search]')!;
   crewButton.addEventListener('click', () => options.onCrewOrder?.());
   holdButton.addEventListener('click', () => options.onCrewHold?.());
+  closeButton.addEventListener('click', () => options.onCrewClose?.());
+  searchButton.addEventListener('click', () => options.onCrewSearch?.());
   const coverageLine = root.querySelector<HTMLElement>('[data-rescue-lab-coverage]')!;
   const warning = root.querySelector<HTMLElement>('[data-rescue-lab-warning]')!;
 
@@ -411,6 +430,11 @@ export function createRescueLabPanel(
       holdButton.textContent = state.crewHold ?? '班组守门（烟高自动关门）';
       holdButton.classList.toggle('active', Boolean(state.crewHoldActive));
       holdButton.disabled = !state.crewHoldAvailable;
+      closeButton.hidden = !state.crewCloseAvailable;
+      closeButton.disabled = !state.crewCloseAvailable;
+      searchButton.hidden = !state.crewSearchAvailable;
+      searchButton.disabled = !state.crewSearchAvailable;
+      commandRow.hidden = !(state.crewCloseAvailable || state.crewSearchAvailable);
       coverageLine.textContent = state.coverage ?? '';
       coverageLine.hidden = !state.coverage;
       const nextWarning = state.warning ?? null;

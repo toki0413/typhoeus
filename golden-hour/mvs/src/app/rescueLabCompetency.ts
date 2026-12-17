@@ -157,6 +157,7 @@ export function labSkills(evidence: RescueLabEvidence): LabSkill[] {
           };
 
   const handoffs = evidence.crewHandoffs ?? 0;
+  const orders = (evidence.crewCloseOrders ?? 0) + (evidence.crewSearches ?? 0);
   const crew: LabSkill =
     handoffs > 0
       ? {
@@ -165,19 +166,26 @@ export function labSkills(evidence: RescueLabEvidence): LabSkill[] {
           status: 'mastered',
           detail: `班组接手 ${handoffs} 人。`,
         }
-      : evidence.crewHoldUsed
+      : orders > 0
         ? {
             id: 'crew-coordination',
             title: '班组协作',
             status: 'pending',
-            detail: '已安排守门，但本局没有完成接应。',
+            detail: `已下达并完成 ${orders} 条班组指令，尚未完成接应。`,
           }
-        : {
-            id: 'crew-coordination',
-            title: '班组协作',
-            status: 'pending',
-            detail: '本局没有使用班组。',
-          };
+        : evidence.crewHoldUsed
+          ? {
+              id: 'crew-coordination',
+              title: '班组协作',
+              status: 'pending',
+              detail: '已安排守门，但本局没有完成接应。',
+            }
+          : {
+              id: 'crew-coordination',
+              title: '班组协作',
+              status: 'pending',
+              detail: '本局没有使用班组。',
+            };
 
   return [door, smoke, search, radio, crew];
 }

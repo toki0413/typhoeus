@@ -4,7 +4,7 @@ import { labCoverageReview, labSectorCoverage } from './rescueLabSectors';
 import { labDoorReview, type LabDoorState } from './rescueLabDoor';
 import { labFlowReview } from './rescueLabFlow';
 import { labRadioReview } from './rescueLabRadio';
-import { labCrewHoldReview } from './rescueLabCrew';
+import { labCrewHoldReview, labCrewOrderReview } from './rescueLabCrew';
 import { labMisconceptions, labSkills, type LabSkill } from './rescueLabCompetency';
 
 export interface RescueLabResident {
@@ -42,6 +42,10 @@ export interface RescueLabEvidence {
   crewHoldClosedCount?: number;
   crewHoldClosedSeconds?: number;
   crewReopenDelay?: number;
+  /** 班组指令：按指令完成的关门/搜索次数，以及班组无法确认的盲区。 */
+  crewCloseOrders?: number;
+  crewSearches?: number;
+  crewUncertain?: string[];
   firstConfirmAt: number | null;
   secondConfirmAt: number | null;
 }
@@ -223,6 +227,13 @@ function buildReview(input: RescueLabInput, rescued: number): RescueLabReviewIte
       })
     );
   }
+
+  const crewOrders = labCrewOrderReview({
+    closeOrders: input.evidence.crewCloseOrders ?? 0,
+    searches: input.evidence.crewSearches ?? 0,
+    uncertain: input.evidence.crewUncertain ?? [],
+  });
+  if (crewOrders) items.push(crewOrders);
 
   if (rescued > 0) {
     const intervals = [input.evidence.firstConfirmAt, input.evidence.secondConfirmAt]

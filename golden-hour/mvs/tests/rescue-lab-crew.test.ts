@@ -1,12 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import {
+  LAB_CREW_CLOSE_SECONDS,
   LAB_CREW_OPEN_DELAY,
+  LAB_CREW_SEARCH_SECONDS,
   LAB_CREW_SECONDS,
   cancelLabCrew,
   createLabCrewState,
+  labCrewBusy,
   labCrewHoldLabel,
   labCrewText,
+  orderLabCrewClose,
   orderLabCrewRelay,
+  orderLabCrewSearch,
   setLabCrewHold,
   stepLabCrew,
   stepLabCrewHold,
@@ -82,6 +87,39 @@ describe('202 班组接应', () => {
     const hold = stepLabCrewHold(relay, 0.1, { doorOpen: true, smoke: 0.6, playerNear: false });
     expect(hold.closeDoor).toBe(false);
     expect(labCrewHoldLabel(active)).toContain('取消');
-    expect(labCrewHoldLabel(relay)).toContain('正在接应');
+    expect(labCrewHoldLabel(relay)).toContain('正在执行指令');
+  });
+
+  it('关门与搜索指令都有执行时间，完成后才回报', () => {
+    let close = orderLabCrewClose(createLabCrewState());
+    expect(close.phase).toBe('closing');
+    expect(labCrewText(close, '')).toContain('关门');
+    let step = stepLabCrew(close, LAB_CREW_CLOSE_SECONDS - 0.1, 0.2);
+    expect(step.completedCommand).toBeNull();
+    step = stepLabCrew(step.state, 0.2, 0.2);
+    expect(step.completedCommand).toBe('close');
+    expect(step.state.phase).toBe('idle');
+
+    let search = orderLabCrewSearch(createLabCrewState(), 2);
+    expect(search.phase).toBe('searching');
+    expect(labCrewText(search, '')).toContain('搜索');
+    step = stepLabCrew(search, LAB_CREW_SEARCH_SECONDS * 2 - 0.1, 0.2);
+    expect(step.completedCommand).toBeNull();
+    step = stepLabCrew(step.state, 0.2, 0.2);
+    expect(step.completedCommand).toBe('search');
+    expect(step.state.searchTotal).toBe(0);
+    expect(step.state.phase).toBe('idle');
+  });
+
+  it('执行中拒绝新指令，取消后回到待命', () => {
+    const closing = orderLabCrewClose(createLabCrewState());
+    expect(labCrewBusy(closing)).toBe(true);
+    expect(orderLabCrewSearch(closing, 2)).toBe(closing);
+    expect(orderLabCrewRelay(closing, 'a', 0.2)).toBe(closing);
+    expect(setLabCrewHold(closing, true)).toBe(closing);
+    const idle = cancelLabCrew(closing);
+    expect(idle.phase).toBe('idle');
+    expect(labCrewBusy(idle)).toBe(false);
+    expect(orderLabCrewSearch(createLabCrewState(), 0).phase).toBe('idle');
   });
 });
