@@ -2,6 +2,8 @@
 
 import { labCoverageReview, labSectorCoverage } from './rescueLabSectors';
 import { labDoorReview, type LabDoorState } from './rescueLabDoor';
+import { labFlowReview } from './rescueLabFlow';
+import { labRadioReview } from './rescueLabRadio';
 
 export interface RescueLabResident {
   id: string;
@@ -25,6 +27,14 @@ export interface RescueLabEvidence {
   doorCooledSeconds?: number;
   doorBackdraftPending?: boolean;
   backdraft?: boolean;
+  /** 门控烟流：开门累计时长、关门次数与走廊烟量峰值。 */
+  doorOpenSeconds?: number;
+  doorClosedCount?: number;
+  corridorSmokePeak?: number;
+  /** 本局收到的无线电报告条数。 */
+  radioHeard?: number;
+  /** 班组在门口接手的居民数。 */
+  crewHandoffs?: number;
   firstConfirmAt: number | null;
   secondConfirmAt: number | null;
 }
@@ -164,6 +174,26 @@ function buildReview(input: RescueLabInput, rescued: number): RescueLabReviewIte
     );
   }
 
+  if (input.evidence.doorOpened && input.evidence.corridorSmokePeak !== undefined) {
+    items.push(
+      labFlowReview({
+        peak: input.evidence.corridorSmokePeak,
+        openSeconds: input.evidence.doorOpenSeconds ?? 0,
+        closedCount: input.evidence.doorClosedCount ?? 0,
+      })
+    );
+  }
+
+  if (input.evidence.radioHeard !== undefined) {
+    items.push(
+      labRadioReview({
+        heard: input.evidence.radioHeard,
+        actedOnSmoke: (input.evidence.doorClosedCount ?? 0) > 0,
+        backdraft: Boolean(input.evidence.backdraft),
+      })
+    );
+  }
+
   if (rescued > 0) {
     const intervals = [input.evidence.firstConfirmAt, input.evidence.secondConfirmAt]
       .filter((value): value is number => Number.isFinite(value));
@@ -181,8 +211,18 @@ export function rescueLabGuidance(
   roomId: string,
   residents: RescueLabResident[],
   evidence: RescueLabEvidence,
-  door?: LabDoorState | null
+  door?: LabDoorState | null,
+  corridorSmoke?: number
 ): string {
+  if (
+    corridorSmoke !== undefined &&
+    corridorSmoke >= 0.4 &&
+    (roomId === 'room-202-F1' || roomId === 'corridor-F1')
+  ) {
+    return roomId === 'room-202-F1'
+      ? `走廊烟量 ${Math.round(corridorSmoke * 100)}%：继续开门搜索会把烟送进出路。到门边按 Q 关门控烟，再决定是否继续。`
+      : `走廊烟量 ${Math.round(corridorSmoke * 100)}%，撤离路线受影响。到 202 门边按 Q 关门控烟。`;
+  }
   if (roomId === 'corridor-F1' && !evidence.doorOpened) {
     if (door?.level === 'hot') {
       return '门板烫手、门缝向内吸风：直接开门可能回燃。按 2 换水枪，对着门板按住 F 冷却约 1 秒，再侧身低姿开门。';

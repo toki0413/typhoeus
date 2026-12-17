@@ -190,6 +190,8 @@ import type {
 } from './app/rescueLabPanel';
 import type { LabSector } from './app/rescueLabSectors';
 import type { LabDoorState } from './app/rescueLabDoor';
+import type { LabRadioState } from './app/rescueLabRadio';
+import type { LabCrewState } from './app/rescueLabCrew';
 
 /** 仅实验模式加载的代码块；普通建筑与课程不下载这些界面和复盘逻辑。 */
 type RescueLabRuntime = typeof import('./app/rescueLabRuntime');
@@ -287,6 +289,26 @@ if (stage3d) {
               };
             })()
           : null,
+      labFlow:
+        isRescueLab && labRuntime
+          ? (() => {
+              const flow = labRuntime.labCorridorSmoke(def.building);
+              return {
+                smoke: +flow.smoke.toFixed(3),
+                visibility: +flow.visibility.toFixed(3),
+                doorOpen: roomOf(LAB_ROOM).openings.door.open,
+                openSeconds: +(labEvidence.doorOpenSeconds ?? 0).toFixed(2),
+                closedCount: labEvidence.doorClosedCount ?? 0,
+                peak: +(labEvidence.corridorSmokePeak ?? 0).toFixed(3),
+              };
+            })()
+          : null,
+      labRadio: isRescueLab
+        ? { heard: labEvidence.radioHeard ?? 0, line: labRadioLine, tone: labRadioTone }
+        : null,
+      labCrew: isRescueLab
+        ? { ...labCrew, handoffs: labEvidence.crewHandoffs ?? labCrew.handoffs }
+        : null,
     }),
   };
 }
@@ -641,6 +663,12 @@ let pendingLabRescue: { id: string; verb: RescueVerb } | null = null;
 let labFeedback: RescueLabFeedbackState | null = null;
 /** 门板回燃前兆只提示一次；回溯/重开后可以再次提示。 */
 let labDoorWarned = false;
+/** 无线电去重与冷却；检查点会一起恢复。 */
+let labRadioState: LabRadioState = { seenAt: {}, lastAt: -6 };
+let labRadioLine = '';
+let labRadioTone: 'info' | 'warn' | 'danger' = 'info';
+/** 班组接应状态；检查点会一起恢复。 */
+let labCrew: LabCrewState = { phase: 'idle', residentId: null, elapsed: 0, handoffs: 0 };
 
 function labFeedbackResident(item: ResidentState): RescueLabFeedbackResident {
   return {
@@ -700,6 +728,8 @@ function captureLabCheckpoint(kind: RescueLabCheckpointKind): RescueLabCheckpoin
       searchedPointIds: [...lessonSearchedPoints],
       progress: searchProgress ? { ...searchProgress } : null,
     },
+    radio: structuredClone(labRadioState),
+    crew: structuredClone(labCrew),
   });
 }
 
@@ -737,9 +767,22 @@ function restoreLabCheckpoint(kind: RescueLabCheckpointKind): void {
     delete labEvidence.doorWetAtOpen;
     delete labEvidence.doorBackdraftPending;
     delete labEvidence.backdraft;
+    delete labEvidence.doorOpenSeconds;
+    delete labEvidence.doorClosedCount;
+    delete labEvidence.radioHeard;
+    delete labEvidence.crewHandoffs;
     labEvidence.doorCooledSeconds = 0;
+    labEvidence.corridorSmokePeak = 0;
   }
   labDoorWarned = false;
+  labRadioState = checkpoint.radio
+    ? structuredClone(checkpoint.radio)
+    : labRuntime?.createLabRadioState() ?? { seenAt: {}, lastAt: -6 };
+  labRadioLine = '';
+  labRadioTone = 'info';
+  labCrew = checkpoint.crew
+    ? structuredClone(checkpoint.crew)
+    : labRuntime?.createLabCrewState() ?? { phase: 'idle', residentId: null, elapsed: 0, handoffs: 0 };
   lessonSearchedPoints.clear();
   for (const id of checkpoint.search.searchedPointIds) lessonSearchedPoints.add(id);
   usedProps.clear();
@@ -1669,17 +1712,121 @@ function resolveLabBackdraft(): void {
   syncResidents();
 }
 
-/** 站在走廊的 202 门边：只有在这里才能隔着门板冷却。 */
-function labDoorNear(): boolean {
-  if (!isRescueLab || currentRoom !== LAB_CORRIDOR || !floorPlan) return false;
+/** 站在指定房间的 202 门边（门内侧或走廊侧）。 */
+function labDoorPointIn(roomId: string): boolean {
+  if (!isRescueLab || currentRoom !== roomId || !floorPlan) return false;
   const link = lab202Link();
   if (!link) return false;
   const ports = doorPort(def.building, link);
-  const plan = floorPlan.byId[LAB_CORRIDOR];
-  const port = ports && plan ? (link.a === LAB_CORRIDOR ? ports.a : ports.b) : null;
+  const plan = floorPlan.byId[roomId];
+  const port = ports && plan ? (link.a === roomId ? ports.a : ports.b) : null;
   if (!plan || !port) return false;
   const point = entryPoint(plan, port, 0.9);
   return Math.hypot(actor.x - point.x, actor.z - point.z) <= 1.8;
+}
+
+/** 走廊侧门边：隔门冷却只在这里进行。 */
+function labDoorNear(): boolean {
+  return labDoorPointIn(LAB_CORRIDOR);
+}
+
+function labDoorAnyNear(): boolean {
+  return labDoorPointIn(LAB_ROOM) || labDoorPointIn(LAB_CORRIDOR);
+}
+
+/** 关门控烟：切断烟流，但门内重新进入缺氧闷烧，再开门要重新评估回燃。 */
+function closeLab202Door(): void {
+  const link = lab202Link();
+  if (!link) return;
+  const a = def.building.rooms[link.a]?.room;
+  const b = def.building.rooms[link.b]?.room;
+  if (a) a.openings.door.open = false;
+  if (b) b.openings.door.open = false;
+  openedLinks.delete(link.id);
+  labEvidence.doorClosedCount = (labEvidence.doorClosedCount ?? 0) + 1;
+  stage3d?.setDoors([...openedLinks]);
+  audio.cue('door');
+  addLog('202 门已关闭：烟流被切断，门内重新闷烧。', 'ok');
+  showCaption('消防员', '门关上了，烟流被切断；再开门前先看门温。');
+  updateHud();
+}
+
+/** Q：只在门已打开且站在门边时关门；开门仍走 E，避免误触。 */
+function toggleLab202Door(): void {
+  if (!isRescueLab || !labDoorAnyNear()) return;
+  const room = roomOf(LAB_ROOM);
+  if (!room.openings.door.open) return;
+  closeLab202Door();
+}
+
+/** 实验烟流：开门把 202 的烟带进走廊；关门后走廊缓慢排烟。 */
+function stepLabFlow(dt: number): void {
+  if (!isRescueLab || !labRuntime) return;
+  labRuntime.stepLabSmoke(def.building, dt);
+  const smoke = labRuntime.labCorridorSmoke(def.building).smoke;
+  labEvidence.corridorSmokePeak = Math.max(labEvidence.corridorSmokePeak ?? 0, smoke);
+  if (roomOf(LAB_ROOM).openings.door.open) {
+    labEvidence.doorOpenSeconds = (labEvidence.doorOpenSeconds ?? 0) + dt;
+  }
+}
+
+/** 班组接应：把居民带到门口后交给队员，玩家可以立即返回。 */
+function stepLabCrewSim(dt: number): void {
+  if (!isRescueLab || !labRuntime || !crowd) return;
+  const resident = labCrew.residentId
+    ? crowd.residents.find((item) => item.id === labCrew.residentId)
+    : null;
+  if (
+    labCrew.residentId &&
+    (!resident || !resident.escorted || resident.dead || resident.rescued)
+  ) {
+    labCrew = labRuntime.cancelLabCrew(labCrew);
+    return;
+  }
+  const smoke = labRuntime.labCorridorSmoke(def.building).smoke;
+  const step = labRuntime.stepLabCrew(labCrew, dt, smoke);
+  labCrew = step.state;
+  if (!step.completedId) return;
+  // 玩家已经把居民带到门口，班组接手后由队员完成交接。
+  const result = confirmResident(crowd, step.completedId, {
+    ...actor,
+    x: ZONE_EXIT.x,
+    z: ZONE_EXIT.z,
+  });
+  if (!result.ok) return;
+  labEvidence.crewHandoffs = (labEvidence.crewHandoffs ?? 0) + 1;
+  addLog('班组已接手，正把居民带往出口。', 'ok');
+  showCaption('无线电', '班组已接手，继续搜索。');
+  syncResidents();
+  updateHud();
+}
+
+/** 只有把居民带到 202 门口、且班组空闲时才能下达接应。 */
+function labCrewOrderable(): string | null {
+  if (!isRescueLab || !labRuntime || !crowd) return null;
+  if (labCrew.phase === 'relay' || labCrew.phase === 'blocked') return null;
+  const escorted = crowd.residents.find(
+    (item) => item.escorted && !item.rescued && !item.dead
+  );
+  if (!escorted) return null;
+  if (Math.hypot(actor.x - ZONE_EXIT.x, actor.z - ZONE_EXIT.z) > CONFIRM_RADIUS + 0.35) {
+    return null;
+  }
+  return escorted.id;
+}
+
+function orderLabCrew(): void {
+  const id = labCrewOrderable();
+  if (!id || !labRuntime) return;
+  const smoke = labRuntime.labCorridorSmoke(def.building).smoke;
+  labCrew = labRuntime.orderLabCrewRelay(labCrew, id, smoke);
+  addLog(
+    labCrew.phase === 'blocked'
+      ? '班组在楼梯口被烟挡住，先关门控烟。'
+      : '已通知班组到门口接应。',
+    labCrew.phase === 'blocked' ? 'danger' : 'ok'
+  );
+  updateHud();
 }
 
 /** 隔着关闭的 202 门板浇水：消耗水带，降低门温并把门打湿。 */
@@ -2336,6 +2483,7 @@ if (isRescueLab) {
         residentList: out.residents,
         onRestore: restoreLabCheckpoint,
         onRestart: restartRescueLab,
+        onCrewOrder: orderLabCrew,
       });
     }
     ensureLabDoorCheckpoint();
@@ -2501,6 +2649,7 @@ const movement = createMovementInput(window, document, (key) => {
     }
   }
   if (key === 'c') cycleStance();
+  if (key === 'q' && isRescueLab) toggleLab202Door();
   if (key === 'q' && smokeTrainingMode) observeSmokeAtStair();
   if (key === 'v' && stage3d) {
     stage3d.recenterCamera();
@@ -3216,6 +3365,8 @@ function advanceWorld(dt: number, stepCrowdNow = true): void {
   stepScenario(def, dt);
   // 实验的门板温度与延迟回燃跟火场同一步推进，检查点保存的也是同一时刻。
   stepLabDoorSim();
+  stepLabFlow(dt);
+  stepLabCrewSim(dt);
   if (household) {
     // 串烟是场景级过程，救援补时间时也要继续推进。
     stepLinkSmoke(def.building, dt, director.wind);
@@ -5071,12 +5222,67 @@ function updateHud(): void {
       currentRoom === LAB_CORRIDOR && !labEvidence.doorOpened && !doorState.open
         ? labRuntime.labDoorText(doorState)
         : '';
+    const flow = labRuntime.labCorridorSmoke(def.building);
+    const flowLine =
+      currentRoom === LAB_ROOM || currentRoom === LAB_CORRIDOR
+        ? labRuntime.labFlowText(flow.smoke, doorState.open)
+        : '';
+    const crewResident = labCrew.residentId
+      ? crowd.residents.find((resident) => resident.id === labCrew.residentId) ?? null
+      : null;
+    const crewOrderId = labCrewOrderable();
+    const radioStep = labRuntime.stepLabRadio(
+      labRadioState,
+      {
+        room: currentRoom,
+        door: doorState,
+        corridorSmoke: flow.smoke,
+        air: actor.air,
+        backdraft: Boolean(labEvidence.backdraft),
+        doorOpenSeconds: labEvidence.doorOpenSeconds ?? 0,
+        residents: crowd.residents.map((resident) => ({
+          id: resident.id,
+          name: residentDisplayName(resident),
+          health: resident.health,
+          dead: resident.dead,
+          rescued: resident.rescued,
+          hidden: resident.hidden,
+        })),
+        crewBlocked: labCrew.phase === 'blocked',
+      },
+      labElapsed
+    );
+    labRadioState = radioStep.state;
+    if (radioStep.message) {
+      labRadioLine = radioStep.message.text;
+      labRadioTone = radioStep.message.tone;
+      labEvidence.radioHeard = (labEvidence.radioHeard ?? 0) + 1;
+      addLog(
+        `无线电：${radioStep.message.text}`,
+        radioStep.message.tone === 'danger' ? 'danger' : 'info'
+      );
+    }
     labPanel?.update({
-      guidance: labRuntime.rescueLabGuidance(currentRoom, crowd.residents, labEvidence, doorState),
+      guidance: labRuntime.rescueLabGuidance(
+        currentRoom,
+        crowd.residents,
+        labEvidence,
+        doorState,
+        flow.smoke
+      ),
       warning: labRuntime.rescueLabCurrentWarning(feedbackResidents, actor.air),
       coverage: labRuntime.labCoverageText(labRuntime.labSectorCoverage(lessonSearchedPoints)),
       door: doorLine,
       doorTone: doorState.level,
+      flow: flowLine,
+      flowTone: labRuntime.labSmokeLevel(flow.smoke),
+      radio: labRadioLine,
+      radioTone: labRadioTone,
+      crew: labRuntime.labCrewText(
+        labCrew,
+        crewResident ? residentDisplayName(crewResident) : ''
+      ),
+      crewOrder: Boolean(crewOrderId),
     });
     if (
       !labDoorWarned &&
@@ -6486,7 +6692,7 @@ if (isRescueLab) {
   const introSub = document.querySelector('#cinema-intro span');
   if (introTitle) introTitle.textContent = '202 救援实验';
   if (introSub) introSub.textContent = '开门 → 搜索或直接救援 → 带到 202 门口交接';
-  addLog('202 救援实验：先看门温，门板烫手时按 2 换水枪冷却；开门后搜索或直接救援，带到 202 门口交接。', 'info');
+  addLog('202 救援实验：先看门温，门板烫手时按 2 换水枪冷却；开门后搜索或直接救援，带到 202 门口交接。门边按 Q 可关门控烟。', 'info');
   updateHud();
 } else if (isLesson) {
   // 教学关不做课前测，直接进入身份简报。

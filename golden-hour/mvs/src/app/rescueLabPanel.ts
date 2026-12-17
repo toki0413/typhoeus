@@ -9,6 +9,9 @@ import type { SearchProgress } from './sceneActions';
 import type { RescueLabEvidence, RescueLabResult } from './rescueLab';
 import type { RescueLabWarning } from './rescueLabFeedback';
 import { LAB_SECTORS, labSectorCoverage } from './rescueLabSectors';
+import type { LabRadioState } from './rescueLabRadio';
+import type { LabCrewState } from './rescueLabCrew';
+import { labDecisionChain } from './rescueLabDebrief';
 
 export type RescueLabCheckpointKind = 'door' | 'firstRescue' | 'secondRescue';
 
@@ -36,6 +39,10 @@ export interface RescueLabCheckpoint {
   usedPropIds: string[];
   walkedLinkIds: string[];
   search: RescueLabSearchState;
+  /** 无线电去重与冷却；旧检查点缺省时按空状态恢复。 */
+  radio?: LabRadioState;
+  /** 班组接应状态；旧检查点缺省时回到待命。 */
+  crew?: LabCrewState;
 }
 
 export type RescueLabCheckpoints = Record<RescueLabCheckpointKind, RescueLabCheckpoint | null>;
@@ -78,6 +85,8 @@ export interface RescueLabPanelOptions {
   residentList: HTMLElement;
   onRestore: (kind: RescueLabCheckpointKind) => void;
   onRestart: () => void;
+  /** 把门口已带出的居民交给班组。 */
+  onCrewOrder?: () => void;
 }
 
 export interface RescueLabPanelUpdate {
@@ -88,6 +97,16 @@ export interface RescueLabPanelUpdate {
   /** 202 门板状态；只在走廊且未开门时显示。 */
   door?: string;
   doorTone?: 'safe' | 'warm' | 'hot';
+  /** 走廊烟量与关门控烟提示。 */
+  flow?: string;
+  flowTone?: 'safe' | 'warn' | 'danger';
+  /** 最近一条无线电；没有新消息时保留上一条。 */
+  radio?: string;
+  radioTone?: 'info' | 'warn' | 'danger';
+  /** 班组状态；接应按钮只在门口可下达时出现。 */
+  crew?: string;
+  crewOrder?: boolean;
+  crewOrderLabel?: string;
 }
 
 /** 复盘平面图上的居民位置；state 决定颜色。 */
@@ -153,6 +172,19 @@ function ensureStyles(doc: Document): void {
     .rescue-lab-door[hidden] { display: none; }
     .rescue-lab-door[data-tone="warm"] { color: #e5b567; }
     .rescue-lab-door[data-tone="hot"] { color: #f0a08c; }
+    .rescue-lab-flow { margin: 4px 0 0; color: #98a1aa; font: 10px/1.45 var(--mono, monospace); }
+    .rescue-lab-flow[hidden] { display: none; }
+    .rescue-lab-flow[data-tone="warn"] { color: #e5b567; }
+    .rescue-lab-flow[data-tone="danger"] { color: #f0a08c; }
+    .rescue-lab-radio { margin: 4px 0 0; padding: 4px 7px; border-left: 2px solid #72a7d8; border-radius: 4px; background: rgba(114,167,216,.07); color: #b9cbd9; font: 10px/1.5 var(--mono, monospace); }
+    .rescue-lab-radio[hidden] { display: none; }
+    .rescue-lab-radio[data-tone="warn"] { border-left-color: #e5b567; color: #efd39b; background: rgba(229,181,103,.07); }
+    .rescue-lab-radio[data-tone="danger"] { border-left-color: #e06a4a; color: #f2c0b2; background: rgba(224,106,74,.08); }
+    .rescue-lab-crew { margin: 4px 0 0; color: #8f99a3; font: 10px/1.45 var(--mono, monospace); }
+    .rescue-lab-crew[hidden] { display: none; }
+    .rescue-lab-crew-order { width: 100%; margin: 7px 0 2px; padding: 8px 10px; border: 1px solid #72a7d8; border-radius: 8px; background: rgba(114,167,216,.08); color: #bcd5eb; font: 12px/1.3 var(--sans, sans-serif); cursor: pointer; }
+    .rescue-lab-crew-order[hidden] { display: none; }
+    .rescue-lab-crew-order:disabled { opacity: .4; cursor: default; }
     .rescue-lab-map { display: block; width: 100%; max-width: 330px; height: auto; margin: 10px auto 0; border-radius: 8px; background: rgba(255,255,255,.02); }
     .rescue-lab-map-legend { display: flex; justify-content: center; gap: 12px; margin: 6px 0 2px; color: #8f99a3; font: 10px/1.3 var(--sans, sans-serif); }
     .rescue-lab-map-legend i { display: inline-block; width: 7px; height: 7px; margin-right: 4px; border-radius: 50%; vertical-align: middle; }
@@ -177,6 +209,10 @@ function ensureStyles(doc: Document): void {
     #rescue-lab-outcome .rescue-lab-kicker { margin: 0; color: #e5b567; font: 11px/1.4 monospace; letter-spacing: .08em; }
     #rescue-lab-outcome .rescue-lab-summary { margin: 0 0 10px; color: #aeb6bf; font: 13px/1.7 sans-serif; }
     #rescue-lab-outcome .rescue-lab-stats { margin: 0 0 15px; padding: 9px 11px; border: 1px solid #303842; border-radius: 9px; color: #e5b567; font: 12px/1.6 monospace; }
+    #rescue-lab-outcome .rescue-lab-chain { display: flex; flex-wrap: wrap; gap: 5px; margin: 0 0 12px; }
+    #rescue-lab-outcome .rescue-lab-chain span { padding: 3px 7px; border: 1px solid #3a444e; border-radius: 999px; color: #8f99a3; font: 10px/1.3 var(--sans, sans-serif); }
+    #rescue-lab-outcome .rescue-lab-chain span[data-state="done"] { border-color: #6fbf9a; color: #a9dcc4; background: rgba(111,191,154,.08); }
+    #rescue-lab-outcome .rescue-lab-chain span[data-state="missed"] { border-color: #c8563f; color: #f0a08c; background: rgba(200,86,63,.08); }
     #rescue-lab-outcome ol { display: grid; gap: 9px; margin: 0 0 18px; padding: 0; list-style: none; text-align: left; }
     #rescue-lab-outcome li { padding: 9px 11px; border-left: 2px solid #65717d; background: rgba(255,255,255,.035); }
     #rescue-lab-outcome li.good { border-left-color: #6fbf9a; }
@@ -257,7 +293,7 @@ export function rescueLabReviewItems(
       : '本局尚未打开 202 房门。房门是进入与形成救援决策的节点；回到开门前，可以重新观察烟气并选择进入时机。';
     items.push({ title: '开门与交接：按实际通行记录', body, tone: 'info' });
   }
-  return items.slice(0, 5);
+  return items.slice(0, 7);
 }
 
 /** 结局平面图：绿=已覆盖、红=未覆盖，居民点按状态着色。 */
@@ -299,6 +335,10 @@ export function createRescueLabPanel(
     </div>
     <p class="rescue-lab-guide" data-rescue-lab-guide></p>
     <p class="rescue-lab-door" data-rescue-lab-door hidden></p>
+    <p class="rescue-lab-flow" data-rescue-lab-flow hidden></p>
+    <p class="rescue-lab-radio" data-rescue-lab-radio hidden></p>
+    <p class="rescue-lab-crew" data-rescue-lab-crew hidden></p>
+    <button type="button" class="rescue-lab-crew-order" data-lab-crew hidden>交给班组接应</button>
     <p class="rescue-lab-coverage" data-rescue-lab-coverage></p>
     <p class="rescue-lab-warning" data-rescue-lab-warning role="status" aria-live="polite" hidden></p>
     <div data-rescue-lab-residents></div>
@@ -310,6 +350,11 @@ export function createRescueLabPanel(
 
   const guide = root.querySelector<HTMLElement>('[data-rescue-lab-guide]')!;
   const doorLine = root.querySelector<HTMLElement>('[data-rescue-lab-door]')!;
+  const flowLine = root.querySelector<HTMLElement>('[data-rescue-lab-flow]')!;
+  const radioLine = root.querySelector<HTMLElement>('[data-rescue-lab-radio]')!;
+  const crewLine = root.querySelector<HTMLElement>('[data-rescue-lab-crew]')!;
+  const crewButton = root.querySelector<HTMLButtonElement>('[data-lab-crew]')!;
+  crewButton.addEventListener('click', () => options.onCrewOrder?.());
   const coverageLine = root.querySelector<HTMLElement>('[data-rescue-lab-coverage]')!;
   const warning = root.querySelector<HTMLElement>('[data-rescue-lab-warning]')!;
 
@@ -327,6 +372,17 @@ export function createRescueLabPanel(
       doorLine.textContent = state.door ?? '';
       doorLine.hidden = !state.door;
       doorLine.dataset.tone = state.doorTone ?? 'safe';
+      flowLine.textContent = state.flow ?? '';
+      flowLine.hidden = !state.flow;
+      flowLine.dataset.tone = state.flowTone ?? 'safe';
+      radioLine.textContent = state.radio ? `无线电：${state.radio}` : '';
+      radioLine.hidden = !state.radio;
+      radioLine.dataset.tone = state.radioTone ?? 'info';
+      crewLine.textContent = state.crew ?? '';
+      crewLine.hidden = !state.crew;
+      crewButton.hidden = !state.crewOrder;
+      crewButton.disabled = !state.crewOrder;
+      crewButton.textContent = state.crewOrderLabel ?? '交给班组接应';
       coverageLine.textContent = state.coverage ?? '';
       coverageLine.hidden = !state.coverage;
       const nextWarning = state.warning ?? null;
@@ -339,12 +395,16 @@ export function createRescueLabPanel(
     showResult(result, evidence, elapsed, air, checkpoints, marks = []) {
       const review = rescueLabReviewItems(result, evidence);
       const map = rescueLabMap(evidence, marks);
+      const chain = `<div class="rescue-lab-chain">${labDecisionChain(evidence)
+        .map((step) => `<span data-state="${step.state}">${step.label}</span>`)
+        .join('')}</div>`;
       outcome.innerHTML = `
         <div class="rescue-lab-card">
           <p class="rescue-lab-kicker">202 救援实验 · 本局记录</p>
           <h2 id="rescue-lab-outcome-title">${result.title}</h2>
           <p class="rescue-lab-summary">${result.summary}</p>
           <p class="rescue-lab-stats">救出 ${result.rescued} · 失去 ${result.lost} · 等待 ${result.waiting}<br>用时 ${formatRescueLabTime(elapsed)} · 剩余空气 ${Math.round(air * 100)}%</p>
+          ${chain}
           ${map}
           <ol>${review.map((item) => `
             <li class="${item.tone}"><b>${item.title}</b><p>${item.body}</p></li>

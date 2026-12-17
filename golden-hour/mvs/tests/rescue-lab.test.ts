@@ -117,6 +117,64 @@ describe('202 救援实验结局', () => {
     });
     expect(cooled.review.find((item) => item.title.includes('门控'))?.tone).toBe('good');
   });
+
+  it('烟流证据会把“关门控烟”写进复盘，而不是只报时间', () => {
+    const flowed = evaluateRescueLab({
+      elapsed: 60, air: 0.4, downed: false,
+      residents: [resident('a', { rescued: true }), resident('b', { rescued: true })],
+      evidence: {
+        ...evidence,
+        doorOpened: true,
+        doorRiskAtOpen: 0.2,
+        doorTempAtOpen: 0.2,
+        doorWetAtOpen: 0.7,
+        doorCooledSeconds: 1,
+        corridorSmokePeak: 0.5,
+        doorOpenSeconds: 30,
+        doorClosedCount: 0,
+      },
+    });
+    const flow = flowed.review.find((item) => item.title.includes('控烟'));
+    expect(flow?.title).toContain('全程未关门');
+    expect(flow?.tone).toBe('warn');
+
+    const closed = evaluateRescueLab({
+      elapsed: 60, air: 0.4, downed: false,
+      residents: [resident('a', { rescued: true }), resident('b', { rescued: true })],
+      evidence: {
+        ...evidence,
+        doorOpened: true,
+        doorRiskAtOpen: 0.2,
+        doorTempAtOpen: 0.2,
+        doorWetAtOpen: 0.7,
+        corridorSmokePeak: 0.4,
+        doorOpenSeconds: 20,
+        doorClosedCount: 1,
+      },
+    });
+    expect(closed.review.find((item) => item.title.includes('控烟'))?.tone).toBe('good');
+  });
+
+  it('无线电证据说明报告是否真的转成了动作', () => {
+    const acted = evaluateRescueLab({
+      elapsed: 60, air: 0.4, downed: false,
+      residents: [resident('a', { rescued: true })],
+      evidence: {
+        ...evidence,
+        doorOpened: true,
+        doorClosedCount: 1,
+        radioHeard: 2,
+      },
+    });
+    expect(acted.review.find((item) => item.title.includes('无线电'))?.tone).toBe('good');
+
+    const silent = evaluateRescueLab({
+      elapsed: 60, air: 0.4, downed: false,
+      residents: [resident('a', { rescued: true })],
+      evidence: { ...evidence, doorOpened: true, radioHeard: 0 },
+    });
+    expect(silent.review.find((item) => item.title.includes('无线电'))?.tone).toBe('warn');
+  });
 });
 
 describe('现场目标提示', () => {
@@ -157,5 +215,13 @@ describe('现场目标提示', () => {
       level: 'warm',
     });
     expect(warm).toContain('打湿');
+  });
+
+  it('走廊烟量高时，提示先关门控烟而不是继续搜索', () => {
+    const inside = rescueLabGuidance('room-202-F1', [], evidence, null, 0.5);
+    expect(inside).toContain('关门控烟');
+    expect(inside).toContain('Q');
+    const corridor = rescueLabGuidance('corridor-F1', [], evidence, null, 0.5);
+    expect(corridor).toContain('撤离路线受影响');
   });
 });

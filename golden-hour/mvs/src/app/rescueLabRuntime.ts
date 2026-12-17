@@ -22,6 +22,26 @@ export {
   syncLabDoorHeat,
 } from './rescueLabDoor';
 export {
+  LAB_CORRIDOR_SMOKE_CAP,
+  labCorridorSmoke,
+  labFlowReview,
+  labFlowText,
+  labSmokeLevel,
+  stepLabSmoke,
+} from './rescueLabFlow';
+export {
+  createLabRadioState,
+  labRadioReview,
+  stepLabRadio,
+} from './rescueLabRadio';
+export {
+  cancelLabCrew,
+  createLabCrewState,
+  labCrewText,
+  orderLabCrewRelay,
+  stepLabCrew,
+} from './rescueLabCrew';
+export {
   checkpointsAfterRescueLabRestore,
   createRescueLabCheckpoint,
   createRescueLabPanel,
@@ -41,3 +61,6 @@ export type {
 } from './rescueLabPanel';
 export type { LabSector, LabSectorCoverage } from './rescueLabSectors';
 export type { LabDoorLevel, LabDoorState } from './rescueLabDoor';
+export type { LabSmokeLevel } from './rescueLabFlow';
+export type { LabRadioMessage, LabRadioState, LabRadioTone } from './rescueLabRadio';
+export type { LabCrewPhase, LabCrewState } from './rescueLabCrew';

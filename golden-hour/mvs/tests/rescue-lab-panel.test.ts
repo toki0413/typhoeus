@@ -108,6 +108,17 @@ describe('救援实验结局面板', () => {
     expect(door.dataset.tone).toBe('hot');
     panel.update({ guidance: '继续' });
     expect(door.hidden).toBe(true);
+    panel.update({ guidance: '继续', flow: '走廊烟量 38% · Q 关门控烟', flowTone: 'warn' });
+    const flow = root.querySelector<HTMLElement>('[data-rescue-lab-flow]')!;
+    expect(flow.hidden).toBe(false);
+    expect(flow.textContent).toContain('Q 关门控烟');
+    expect(flow.dataset.tone).toBe('warn');
+    panel.update({ guidance: '继续', radio: '走廊烟量 38%，考虑关门。', radioTone: 'warn' });
+    const radio = root.querySelector<HTMLElement>('[data-rescue-lab-radio]')!;
+    expect(radio.hidden).toBe(false);
+    expect(radio.textContent).toContain('无线电：');
+    expect(radio.textContent).toContain('关门');
+    expect(radio.dataset.tone).toBe('warn');
 
     const coverageEvidence: RescueLabEvidence = { ...evidence, searchedSectors: ['cabinet'] };
     const result = evaluateRescueLab({
@@ -129,6 +140,29 @@ describe('救援实验结局面板', () => {
     expect(map!.textContent).toContain('居民 A');
     expect(outcome.textContent).toContain('未覆盖');
     expect(outcome.textContent).toContain('漏查');
+    expect(outcome.querySelectorAll('.rescue-lab-chain span')).toHaveLength(6);
+  });
+
+  it('班组状态与接应按钮只在可下达时出现', () => {
+    const root = document.getElementById('root')!;
+    const residents = document.getElementById('residents')!;
+    const onCrewOrder = vi.fn();
+    const panel = createRescueLabPanel(document, root, {
+      residentList: residents,
+      onRestore: vi.fn(),
+      onRestart: vi.fn(),
+      onCrewOrder,
+    });
+    panel.update({ guidance: '继续', crew: '班组：正在门口接应 居民 A…', crewOrder: true });
+    const line = root.querySelector<HTMLElement>('[data-rescue-lab-crew]')!;
+    const button = root.querySelector<HTMLButtonElement>('[data-lab-crew]')!;
+    expect(line.hidden).toBe(false);
+    expect(line.textContent).toContain('接应');
+    expect(button.hidden).toBe(false);
+    button.click();
+    expect(onCrewOrder).toHaveBeenCalledTimes(1);
+    panel.update({ guidance: '继续', crew: '班组：楼梯口待命' });
+    expect(button.hidden).toBe(true);
   });
 
   it('进行中只渲染引导和居民列表，不显示旧路线或常驻回溯按钮', () => {
