@@ -189,6 +189,7 @@ import type {
   RescueLabPanelApi,
 } from './app/rescueLabPanel';
 import type { LabSector } from './app/rescueLabSectors';
+import type { LabDoorState } from './app/rescueLabDoor';
 
 /** 仅实验模式加载的代码块；普通建筑与课程不下载这些界面和复盘逻辑。 */
 type RescueLabRuntime = typeof import('./app/rescueLabRuntime');
@@ -261,11 +262,31 @@ if (stage3d) {
       residents: (crowd?.residents ?? []).map((item) => ({
         id: item.id, x: item.x, z: item.z, hidden: item.hidden,
         escorted: item.escorted, rescued: item.rescued, dead: item.dead,
+        health: +item.health.toFixed(2), panic: +item.panic.toFixed(2),
       })),
       searchedSectors: [...lessonSearchedPoints],
       labCoverage: labRuntime
         ? labRuntime.labSectorCoverage(lessonSearchedPoints).covered.length
         : 0,
+      labDoor:
+        isRescueLab && labRuntime
+          ? (() => {
+              const door = labRuntime.labDoorState(roomOf(LAB_ROOM));
+              return {
+                risk: +door.risk.toFixed(3),
+                temp: +door.temp.toFixed(3),
+                wet: +door.wet.toFixed(3),
+                level: door.level,
+                open: door.open,
+                backdraft: Boolean(labEvidence.backdraft),
+                cooledSeconds: labEvidence.doorCooledSeconds ?? 0,
+                near: labDoorNear(),
+                spraying,
+                tool: sceneTool,
+                hose: +loadout.hose.charge.toFixed(3),
+              };
+            })()
+          : null,
     }),
   };
 }
@@ -357,7 +378,7 @@ if (isRescueLab) {
   // 实验开局已有可见烟热，但不把走廊变成致命区；202 的火源仍按原模型发展。
   const smokeSeed: Record<string, { smoke: number; heat: number }> = {
     'corridor-F1': { smoke: 0.24, heat: 0.025 },
-    'room-202-F1': { smoke: 0.18, heat: 0.055 },
+    'room-202-F1': { smoke: 0.34, heat: 0.16 },
   };
   for (const [roomId, amount] of Object.entries(smokeSeed)) {
     const room = def.building.rooms[roomId]?.room;
@@ -618,6 +639,8 @@ let labPanel: RescueLabPanelApi | null = null;
 let pendingLabRescue: { id: string; verb: RescueVerb } | null = null;
 /** 上一次 HUD 的危险阶段；null 表示回溯后需重建基线。 */
 let labFeedback: RescueLabFeedbackState | null = null;
+/** 门板回燃前兆只提示一次；回溯/重开后可以再次提示。 */
+let labDoorWarned = false;
 
 function labFeedbackResident(item: ResidentState): RescueLabFeedbackResident {
   return {
@@ -707,6 +730,16 @@ function restoreLabCheckpoint(kind: RescueLabCheckpointKind): void {
   currentRoom = checkpoint.currentRoom;
   labElapsed = checkpoint.elapsed;
   Object.assign(labEvidence, checkpoint.evidence);
+  if (kind === 'door') {
+    // 回到开门前：清掉上一分支留下的门控结果，允许重新判断或冷却。
+    delete labEvidence.doorRiskAtOpen;
+    delete labEvidence.doorTempAtOpen;
+    delete labEvidence.doorWetAtOpen;
+    delete labEvidence.doorBackdraftPending;
+    delete labEvidence.backdraft;
+    labEvidence.doorCooledSeconds = 0;
+  }
+  labDoorWarned = false;
   lessonSearchedPoints.clear();
   for (const id of checkpoint.search.searchedPointIds) lessonSearchedPoints.add(id);
   usedProps.clear();
@@ -1595,6 +1628,118 @@ function updateLessonSearch(dt: number): boolean {
   return true;
 }
 
+/** 门板温度随火场累积；延迟回燃兑现后立刻结算后果。 */
+function stepLabDoorSim(): void {
+  if (!isRescueLab || !labRuntime) return;
+  const room = roomOf(LAB_ROOM);
+  labRuntime.syncLabDoorHeat(room);
+  if (labEvidence.doorBackdraftPending && room.backdraftAt !== null) {
+    resolveLabBackdraft();
+  }
+}
+
+/** 回燃不是结算面板里的数字，而是当场的热浪、居民伤情和火势扩大。 */
+function resolveLabBackdraft(): void {
+  if (!labRuntime) return;
+  const state: LabDoorState = {
+    open: true,
+    risk: labEvidence.doorRiskAtOpen ?? 0.5,
+    temp: labEvidence.doorTempAtOpen ?? 0.5,
+    wet: labEvidence.doorWetAtOpen ?? 0,
+    fuelRich: false,
+    level: 'hot',
+  };
+  const flash = labRuntime.labDoorFlash(state);
+  labEvidence.doorBackdraftPending = false;
+  labEvidence.backdraft = true;
+  if (currentRoom === LAB_ROOM || currentRoom === LAB_CORRIDOR) {
+    actor.exposure.heat = clamp01(actor.exposure.heat + flash.heat);
+    actor.air = clamp01(actor.air - flash.air);
+  }
+  if (crowd) {
+    for (const resident of crowd.residents) {
+      if (resident.rescued || resident.dead) continue;
+      resident.health = Math.max(0.02, resident.health - flash.residentDamage);
+      resident.panic = clamp01(resident.panic + flash.panic);
+    }
+  }
+  addLog('开门瞬间回燃：热浪沿门洞扑出，火势扩大。', 'danger');
+  showCaption('消防员', '回燃！后退、贴地，等热浪过去再进入。');
+  audio.cue('alarm');
+  syncResidents();
+}
+
+/** 站在走廊的 202 门边：只有在这里才能隔着门板冷却。 */
+function labDoorNear(): boolean {
+  if (!isRescueLab || currentRoom !== LAB_CORRIDOR || !floorPlan) return false;
+  const link = lab202Link();
+  if (!link) return false;
+  const ports = doorPort(def.building, link);
+  const plan = floorPlan.byId[LAB_CORRIDOR];
+  const port = ports && plan ? (link.a === LAB_CORRIDOR ? ports.a : ports.b) : null;
+  if (!plan || !port) return false;
+  const point = entryPoint(plan, port, 0.9);
+  return Math.hypot(actor.x - point.x, actor.z - point.z) <= 1.8;
+}
+
+/** 隔着关闭的 202 门板浇水：消耗水带，降低门温并把门打湿。 */
+function updateLabDoorCooling(dt: number): boolean {
+  const room = roomOf(LAB_ROOM);
+  if (room.openings.door.open || labEvidence.doorOpened) {
+    sceneHint = '';
+    return false;
+  }
+  if (!spraying) {
+    sceneHint = '';
+    sprayAccumulator = 0;
+    sprayTarget = null;
+    return false;
+  }
+  stopAutoWalk();
+  if (sceneTool !== 'hose') {
+    sceneHint = '按 2 换水枪，才能打湿门板';
+    return false;
+  }
+  if (!toolAvailable(loadout, 'hose')) {
+    spraying = false;
+    sceneHint = '水带已用尽';
+    return false;
+  }
+  const ticking = consumeSprayTicks(sprayAccumulator, dt);
+  sprayAccumulator = ticking.rest;
+  if (ticking.ticks > 0) {
+    const door = room.openings.door;
+    for (let i = 0; i < ticking.ticks; i += 1) {
+      if (!consumeTool(loadout, 'hose', SPRAY_CHARGE_PER_SECOND * SPRAY_TICK_SECONDS)) break;
+      spray(room, 'water', door.x, door.y, {
+        radius: 1.4,
+        amount: SPRAY_AMOUNT_PER_TICK,
+        free: true,
+      });
+    }
+    labEvidence.doorCooledSeconds =
+      (labEvidence.doorCooledSeconds ?? 0) + ticking.ticks * SPRAY_TICK_SECONDS;
+    // 准星落在门板上，让“隔门冷却”有明确指向。
+    const plan = floorPlan?.byId[LAB_ROOM];
+    if (plan) {
+      const wx = (door.x + 0.5) * 0.75 - 3;
+      const wz = (door.y + 0.5) * 0.75 - 3;
+      const global = toGlobal(plan, { x: wx, z: wz });
+      sprayTargetWorld = { x: global.x, y: 0.9, z: global.z };
+      sprayTargetScreen = stage3d ? stage3d.project(global.x, 0.9, global.z) : null;
+    }
+    sprayTarget = { x: door.x, y: door.y };
+    sprayHitPulse = 0.6;
+  }
+  const state = labRuntime?.labDoorState(room);
+  sceneHint = state
+    ? state.wet >= 0.5
+      ? '门板已打湿 · 可以开门'
+      : `正在冷却 202 门板 · 已打湿 ${Math.round(state.wet * 100)}%`
+    : '正在冷却 202 门板…';
+  return false;
+}
+
 /** 路线是真实可执行的下一步；教学卡内按钮避免玩家在多个旧路线按钮间猜选。 */
 function lessonNextRouteButton(): string {
   const route = routes[0];
@@ -2047,6 +2192,20 @@ function openDoor(port: DoorPort): void {
   const linkBeforeOpen = roomLinkById(port.linkId);
   const firstLab202Open = isRescueLab && !labEvidence.doorOpened && isLab202Link(linkBeforeOpen);
   if (firstLab202Open) ensureLabDoorCheckpoint();
+  // 开门是回燃的唯一判定点：先记录门板条件，再决定是否埋下延迟的点火。
+  if (firstLab202Open && labRuntime) {
+    const labRoom = roomOf(LAB_ROOM);
+    const doorState = labRuntime.syncLabDoorHeat(labRoom);
+    labEvidence.doorRiskAtOpen = doorState.risk;
+    labEvidence.doorTempAtOpen = doorState.temp;
+    labEvidence.doorWetAtOpen = doorState.wet;
+    if (labRuntime.labDoorBackdraft(doorState)) {
+      labEvidence.doorBackdraftPending = true;
+      labRoom.pendingBackdraft = true;
+      labRoom.lastOpened = 'door';
+      labRoom.lastOpenedAt = labRoom.t;
+    }
+  }
   openedLinks.add(port.linkId);
   if (firstLab202Open) labEvidence.doorOpened = true;
   const link = linkBeforeOpen;
@@ -2546,6 +2705,10 @@ function stopSceneActions(): void {
 
 /** 每帧由移动更新调用；返回 true 时本帧禁止移动（救援引导/背起中）。 */
 function updateSceneActions(dt: number): boolean {
+  // 走廊隔门冷却不属于“进入目标房间后的场景动作”，单独处理。
+  if (isRescueLab && currentRoom === LAB_CORRIDOR && labDoorNear()) {
+    return updateLabDoorCooling(dt);
+  }
   if (!sceneCanAct()) {
     stopSceneActions();
     return false;
@@ -3051,6 +3214,8 @@ function advanceWorld(dt: number, stepCrowdNow = true): void {
   }
   applyWindSchedule();
   stepScenario(def, dt);
+  // 实验的门板温度与延迟回燃跟火场同一步推进，检查点保存的也是同一时刻。
+  stepLabDoorSim();
   if (household) {
     // 串烟是场景级过程，救援补时间时也要继续推进。
     stepLinkSmoke(def.building, dt, director.wind);
@@ -4139,7 +4304,10 @@ function updateInteract(): void {
 
   const sprayButton = document.getElementById('scene-spray');
   const toolBadge = document.getElementById('scene-tool');
-  const canSpray = !isLesson && sceneCanAct() && currentRoom === targetRoom() && !smokeTrainingMode;
+  const canSpray =
+    !isLesson &&
+    (sceneCanAct() || (isRescueLab && currentRoom === LAB_CORRIDOR && labDoorNear())) &&
+    !smokeTrainingMode;
   sprayButton?.classList.toggle('show', canSpray);
   sprayButton?.classList.toggle('active', scene.spraying);
   toolBadge?.classList.toggle('show', canSpray);
@@ -4898,11 +5066,29 @@ function updateHud(): void {
       audio.cue(event.sound);
     }
     labEvidence.searchedSectors = [...lessonSearchedPoints];
+    const doorState = labRuntime.labDoorState(roomOf(LAB_ROOM));
+    const doorLine =
+      currentRoom === LAB_CORRIDOR && !labEvidence.doorOpened && !doorState.open
+        ? labRuntime.labDoorText(doorState)
+        : '';
     labPanel?.update({
-      guidance: labRuntime.rescueLabGuidance(currentRoom, crowd.residents, labEvidence),
+      guidance: labRuntime.rescueLabGuidance(currentRoom, crowd.residents, labEvidence, doorState),
       warning: labRuntime.rescueLabCurrentWarning(feedbackResidents, actor.air),
       coverage: labRuntime.labCoverageText(labRuntime.labSectorCoverage(lessonSearchedPoints)),
+      door: doorLine,
+      doorTone: doorState.level,
     });
+    if (
+      !labDoorWarned &&
+      currentRoom === LAB_CORRIDOR &&
+      !labEvidence.doorOpened &&
+      doorState.level === 'hot'
+    ) {
+      labDoorWarned = true;
+      addLog('门板烫手、门缝向内吸风：直接开门可能回燃。先按 2 换水枪冷却门板。', 'danger');
+      showCaption('消防员', '门板烫手，门缝在吸气——先冷却再开门。');
+      audio.cue('alarm');
+    }
   }
   if (isLesson && !smokeTrainingMode) renderLessonActions();
   // 任意房间都能走动：触屏方向键在未结束、未答题时保持可用。
@@ -6300,7 +6486,7 @@ if (isRescueLab) {
   const introSub = document.querySelector('#cinema-intro span');
   if (introTitle) introTitle.textContent = '202 救援实验';
   if (introSub) introSub.textContent = '开门 → 搜索或直接救援 → 带到 202 门口交接';
-  addLog('202 救援实验：无强制顺序；所有居民在 202 门口交接，无需返回一层。', 'info');
+  addLog('202 救援实验：先看门温，门板烫手时按 2 换水枪冷却；开门后搜索或直接救援，带到 202 门口交接。', 'info');
   updateHud();
 } else if (isLesson) {
   // 教学关不做课前测，直接进入身份简报。

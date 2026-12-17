@@ -1,6 +1,7 @@
 /** 202 救援实验：目标、结局与复盘均来自本局真实状态。 */
 
 import { labCoverageReview, labSectorCoverage } from './rescueLabSectors';
+import { labDoorReview, type LabDoorState } from './rescueLabDoor';
 
 export interface RescueLabResident {
   id: string;
@@ -17,6 +18,13 @@ export interface RescueLabEvidence {
   searchCount: number;
   /** 已覆盖的扇区 id；缺省时回退到 searchCount 的旧文案。 */
   searchedSectors?: string[];
+  /** 开门瞬间的门板状态与回燃结果；旧检查点没有这些字段。 */
+  doorRiskAtOpen?: number;
+  doorTempAtOpen?: number;
+  doorWetAtOpen?: number;
+  doorCooledSeconds?: number;
+  doorBackdraftPending?: boolean;
+  backdraft?: boolean;
   firstConfirmAt: number | null;
   secondConfirmAt: number | null;
 }
@@ -145,6 +153,17 @@ function buildReview(input: RescueLabInput, rescued: number): RescueLabReviewIte
     });
   }
 
+  if (input.evidence.doorOpened && input.evidence.doorRiskAtOpen !== undefined) {
+    items.push(
+      labDoorReview({
+        backdraft: Boolean(input.evidence.backdraft),
+        tempAtOpen: input.evidence.doorTempAtOpen ?? 0,
+        wetAtOpen: input.evidence.doorWetAtOpen ?? 0,
+        cooledSeconds: input.evidence.doorCooledSeconds ?? 0,
+      })
+    );
+  }
+
   if (rescued > 0) {
     const intervals = [input.evidence.firstConfirmAt, input.evidence.secondConfirmAt]
       .filter((value): value is number => Number.isFinite(value));
@@ -161,9 +180,16 @@ function buildReview(input: RescueLabInput, rescued: number): RescueLabReviewIte
 export function rescueLabGuidance(
   roomId: string,
   residents: RescueLabResident[],
-  evidence: RescueLabEvidence
+  evidence: RescueLabEvidence,
+  door?: LabDoorState | null
 ): string {
   if (roomId === 'corridor-F1' && !evidence.doorOpened) {
+    if (door?.level === 'hot') {
+      return '门板烫手、门缝向内吸风：直接开门可能回燃。按 2 换水枪，对着门板按住 F 冷却约 1 秒，再侧身低姿开门。';
+    }
+    if (door?.level === 'warm') {
+      return '202 房门就在前方，门板已经温热。条件允许先用 2 号水枪打湿门板，再低姿侧身开门；确认准备后再进入。';
+    }
     return '202 房门就在前方。门后情况未知，开门会带进烟气；确认准备后再进入，门后可能有人。';
   }
   if (roomId !== 'room-202-F1') return '保持低姿，沿现场路线接近 202。';

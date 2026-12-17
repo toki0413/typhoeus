@@ -85,6 +85,38 @@ describe('202 救援实验结局', () => {
     expect(search?.title).toContain('沙发后');
     expect(search?.tone).toBe('warn');
   });
+
+  it('门控证据会把回燃或冷却写进复盘，而不是只报救出人数', () => {
+    const hot = evaluateRescueLab({
+      elapsed: 60, air: 0.4, downed: false,
+      residents: [resident('a', { rescued: true }), resident('b', { rescued: true })],
+      evidence: {
+        ...evidence,
+        doorOpened: true,
+        doorRiskAtOpen: 0.55,
+        doorTempAtOpen: 0.5,
+        doorWetAtOpen: 0,
+        backdraft: true,
+      },
+    });
+    const door = hot.review.find((item) => item.title.includes('门控'));
+    expect(door?.title).toContain('回燃');
+    expect(door?.tone).toBe('danger');
+
+    const cooled = evaluateRescueLab({
+      elapsed: 60, air: 0.4, downed: false,
+      residents: [resident('a', { rescued: true }), resident('b', { rescued: true })],
+      evidence: {
+        ...evidence,
+        doorOpened: true,
+        doorRiskAtOpen: 0.2,
+        doorTempAtOpen: 0.18,
+        doorWetAtOpen: 0.7,
+        doorCooledSeconds: 0.8,
+      },
+    });
+    expect(cooled.review.find((item) => item.title.includes('门控'))?.tone).toBe('good');
+  });
 });
 
 describe('现场目标提示', () => {
@@ -103,5 +135,27 @@ describe('现场目标提示', () => {
     );
     expect(text).toContain('未确认');
     expect(text).toContain('沙发后');
+  });
+
+  it('走廊里门板烫手时，先提示冷却而不是直接开门', () => {
+    const hot = rescueLabGuidance('corridor-F1', [], evidence, {
+      open: false,
+      risk: 0.55,
+      temp: 0.5,
+      wet: 0,
+      fuelRich: true,
+      level: 'hot',
+    });
+    expect(hot).toContain('水枪');
+    expect(hot).toContain('冷却');
+    const warm = rescueLabGuidance('corridor-F1', [], evidence, {
+      open: false,
+      risk: 0.35,
+      temp: 0.36,
+      wet: 0,
+      fuelRich: false,
+      level: 'warm',
+    });
+    expect(warm).toContain('打湿');
   });
 });

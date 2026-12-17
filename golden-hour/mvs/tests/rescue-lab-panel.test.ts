@@ -92,11 +92,22 @@ describe('救援实验结局面板', () => {
       onRestore: vi.fn(),
       onRestart: vi.fn(),
     });
-    panel.update({ guidance: '继续', coverage: '搜索覆盖 1/3 · 未查：沙发后、桌下' });
+    panel.update({
+      guidance: '继续',
+      coverage: '搜索覆盖 1/3 · 未查：沙发后、桌下',
+      door: '202 门板：烫手 · 回燃风险 44%',
+      doorTone: 'hot',
+    });
     const line = root.querySelector<HTMLElement>('[data-rescue-lab-coverage]')!;
     expect(line.hidden).toBe(false);
     expect(line.textContent).toContain('1/3');
     expect(line.textContent).toContain('沙发后');
+    const door = root.querySelector<HTMLElement>('[data-rescue-lab-door]')!;
+    expect(door.hidden).toBe(false);
+    expect(door.textContent).toContain('回燃风险');
+    expect(door.dataset.tone).toBe('hot');
+    panel.update({ guidance: '继续' });
+    expect(door.hidden).toBe(true);
 
     const coverageEvidence: RescueLabEvidence = { ...evidence, searchedSectors: ['cabinet'] };
     const result = evaluateRescueLab({

@@ -85,6 +85,9 @@ export interface RescueLabPanelUpdate {
   warning?: RescueLabWarning | null;
   /** 搜索覆盖摘要；未查扇区会直接点名。 */
   coverage?: string;
+  /** 202 门板状态；只在走廊且未开门时显示。 */
+  door?: string;
+  doorTone?: 'safe' | 'warm' | 'hot';
 }
 
 /** 复盘平面图上的居民位置；state 决定颜色。 */
@@ -146,6 +149,10 @@ function ensureStyles(doc: Document): void {
     .rescue-lab-guide { margin: 0; color: var(--accent, #e5b567); font: 12px/1.65 var(--sans, sans-serif); }
     .rescue-lab-coverage { margin: 4px 0 0; color: #98a1aa; font: 10px/1.45 var(--mono, monospace); }
     .rescue-lab-coverage[hidden] { display: none; }
+    .rescue-lab-door { margin: 4px 0 0; color: #98a1aa; font: 10px/1.45 var(--mono, monospace); }
+    .rescue-lab-door[hidden] { display: none; }
+    .rescue-lab-door[data-tone="warm"] { color: #e5b567; }
+    .rescue-lab-door[data-tone="hot"] { color: #f0a08c; }
     .rescue-lab-map { display: block; width: 100%; max-width: 330px; height: auto; margin: 10px auto 0; border-radius: 8px; background: rgba(255,255,255,.02); }
     .rescue-lab-map-legend { display: flex; justify-content: center; gap: 12px; margin: 6px 0 2px; color: #8f99a3; font: 10px/1.3 var(--sans, sans-serif); }
     .rescue-lab-map-legend i { display: inline-block; width: 7px; height: 7px; margin-right: 4px; border-radius: 50%; vertical-align: middle; }
@@ -250,7 +257,7 @@ export function rescueLabReviewItems(
       : '本局尚未打开 202 房门。房门是进入与形成救援决策的节点；回到开门前，可以重新观察烟气并选择进入时机。';
     items.push({ title: '开门与交接：按实际通行记录', body, tone: 'info' });
   }
-  return items.slice(0, 4);
+  return items.slice(0, 5);
 }
 
 /** 结局平面图：绿=已覆盖、红=未覆盖，居民点按状态着色。 */
@@ -291,6 +298,7 @@ export function createRescueLabPanel(
       <button type="button" class="rescue-lab-restart" data-lab-restart>重开本局</button>
     </div>
     <p class="rescue-lab-guide" data-rescue-lab-guide></p>
+    <p class="rescue-lab-door" data-rescue-lab-door hidden></p>
     <p class="rescue-lab-coverage" data-rescue-lab-coverage></p>
     <p class="rescue-lab-warning" data-rescue-lab-warning role="status" aria-live="polite" hidden></p>
     <div data-rescue-lab-residents></div>
@@ -301,6 +309,7 @@ export function createRescueLabPanel(
   options.residentList.hidden = false;
 
   const guide = root.querySelector<HTMLElement>('[data-rescue-lab-guide]')!;
+  const doorLine = root.querySelector<HTMLElement>('[data-rescue-lab-door]')!;
   const coverageLine = root.querySelector<HTMLElement>('[data-rescue-lab-coverage]')!;
   const warning = root.querySelector<HTMLElement>('[data-rescue-lab-warning]')!;
 
@@ -315,6 +324,9 @@ export function createRescueLabPanel(
   return {
     update(state) {
       guide.textContent = state.guidance;
+      doorLine.textContent = state.door ?? '';
+      doorLine.hidden = !state.door;
+      doorLine.dataset.tone = state.doorTone ?? 'safe';
       coverageLine.textContent = state.coverage ?? '';
       coverageLine.hidden = !state.coverage;
       const nextWarning = state.warning ?? null;

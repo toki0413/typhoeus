@@ -14,6 +14,14 @@ export {
   nearestLabSector,
 } from './rescueLabSectors';
 export {
+  labDoorBackdraft,
+  labDoorFlash,
+  labDoorReview,
+  labDoorState,
+  labDoorText,
+  syncLabDoorHeat,
+} from './rescueLabDoor';
+export {
   checkpointsAfterRescueLabRestore,
   createRescueLabCheckpoint,
   createRescueLabPanel,
@@ -32,3 +40,4 @@ export type {
   RescueLabPanelApi,
 } from './rescueLabPanel';
 export type { LabSector, LabSectorCoverage } from './rescueLabSectors';
+export type { LabDoorLevel, LabDoorState } from './rescueLabDoor';
