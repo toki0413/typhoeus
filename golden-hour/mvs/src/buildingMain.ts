@@ -310,6 +310,16 @@ if (stage3d) {
       labCrew: isRescueLab
         ? { ...labCrew, handoffs: labEvidence.crewHandoffs ?? labCrew.handoffs, visual: labCrewVisual() }
         : null,
+      /** 守门复盘事实：关门次数、门内关闭时长与回门冷却等待。 */
+      labHold: isRescueLab
+        ? {
+            used: Boolean(labEvidence.crewHoldUsed),
+            closedCount: labEvidence.crewHoldClosedCount ?? 0,
+            closedSeconds: +(labEvidence.crewHoldClosedSeconds ?? 0).toFixed(2),
+            reopenDelay: +(labEvidence.crewReopenDelay ?? 0).toFixed(2),
+            waiting: +labCrewWait.toFixed(2),
+          }
+        : null,
     }),
   };
 }
@@ -676,6 +686,8 @@ let labCrew: LabCrewState = {
   handoffs: 0,
   hold: { active: false, closed: false, cooling: 0 },
 };
+/** 玩家在门口等待班组冷却门板的累计秒数；只用于复盘事实，不参与状态机。 */
+let labCrewWait = 0;
 
 function labFeedbackResident(item: ResidentState): RescueLabFeedbackResident {
   return {
@@ -778,6 +790,10 @@ function restoreLabCheckpoint(kind: RescueLabCheckpointKind): void {
     delete labEvidence.doorClosedCount;
     delete labEvidence.radioHeard;
     delete labEvidence.crewHandoffs;
+    delete labEvidence.crewHoldUsed;
+    delete labEvidence.crewHoldClosedCount;
+    delete labEvidence.crewHoldClosedSeconds;
+    delete labEvidence.crewReopenDelay;
     labEvidence.doorCooledSeconds = 0;
     labEvidence.corridorSmokePeak = 0;
   }
@@ -797,6 +813,7 @@ function restoreLabCheckpoint(kind: RescueLabCheckpointKind): void {
         hold: { active: false, closed: false, cooling: 0 },
       };
   if (!labCrew.hold) labCrew = { ...labCrew, hold: { active: false, closed: false, cooling: 0 } };
+  labCrewWait = 0;
   lessonSearchedPoints.clear();
   for (const id of checkpoint.search.searchedPointIds) lessonSearchedPoints.add(id);
   usedProps.clear();
@@ -1761,6 +1778,7 @@ function closeLab202Door(byCrew = false): void {
   stage3d?.setDoors([...openedLinks]);
   audio.cue('door');
   if (byCrew) {
+    labEvidence.crewHoldClosedCount = (labEvidence.crewHoldClosedCount ?? 0) + 1;
     addLog('班组按烟量关闭 202 门，切断烟流。', 'ok');
     showCaption('无线电', '走廊烟量高，班组关门控烟。');
   } else {
@@ -1803,6 +1821,7 @@ function toggleLabCrewHold(): void {
   }
   const wasClosed = labCrew.hold.closed;
   labCrew = labRuntime.setLabCrewHold(labCrew, !labCrew.hold.active);
+  if (labCrew.hold.active) labEvidence.crewHoldUsed = true;
   if (!labCrew.hold.active && wasClosed && !roomOf(LAB_ROOM).openings.door.open) {
     // 取消守门前把班组关上的门冷却打开，避免把玩家关在室内。
     crewOpenDoor();
@@ -1842,15 +1861,26 @@ function stepLabCrewSim(dt: number): void {
     return;
   }
   const smoke = labRuntime.labCorridorSmoke(def.building).smoke;
+  const doorOpen = roomOf(LAB_ROOM).openings.door.open;
+  const playerNear = labDoorPointIn(LAB_ROOM) || labDoorPointIn(LAB_CORRIDOR);
   // 守门指令先于接应推进：烟高且玩家不在门口时由班组关门。
-  const hold = labRuntime.stepLabCrewHold(labCrew, dt, {
-    doorOpen: roomOf(LAB_ROOM).openings.door.open,
-    smoke,
-    playerNear: labDoorPointIn(LAB_ROOM) || labDoorPointIn(LAB_CORRIDOR),
-  });
+  if (!doorOpen && labCrew.hold.closed) {
+    // 复盘事实：班组关着的门持续了多久，玩家在门口等了多久。
+    labEvidence.crewHoldClosedSeconds = (labEvidence.crewHoldClosedSeconds ?? 0) + dt;
+    if (playerNear) labCrewWait += dt;
+  } else if (doorOpen) {
+    labCrewWait = 0;
+  }
+  const hold = labRuntime.stepLabCrewHold(labCrew, dt, { doorOpen, smoke, playerNear });
   labCrew = hold.state;
   if (hold.closeDoor) closeLab202Door(true);
-  if (hold.openDoor) crewOpenDoor();
+  if (hold.openDoor) {
+    if (labCrewWait > 0) {
+      labEvidence.crewReopenDelay = Math.max(labEvidence.crewReopenDelay ?? 0, labCrewWait);
+    }
+    labCrewWait = 0;
+    crewOpenDoor();
+  }
   const step = labRuntime.stepLabCrew(labCrew, dt, smoke);
   labCrew = step.state;
   if (!step.completedId) return;

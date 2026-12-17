@@ -4,6 +4,7 @@ import { labCoverageReview, labSectorCoverage } from './rescueLabSectors';
 import { labDoorReview, type LabDoorState } from './rescueLabDoor';
 import { labFlowReview } from './rescueLabFlow';
 import { labRadioReview } from './rescueLabRadio';
+import { labCrewHoldReview } from './rescueLabCrew';
 
 export interface RescueLabResident {
   id: string;
@@ -35,6 +36,11 @@ export interface RescueLabEvidence {
   radioHeard?: number;
   /** 班组在门口接手的居民数。 */
   crewHandoffs?: number;
+  /** 班组守门：是否下达过、按烟量关门次数、门内关闭时长与回门冷却等待。 */
+  crewHoldUsed?: boolean;
+  crewHoldClosedCount?: number;
+  crewHoldClosedSeconds?: number;
+  crewReopenDelay?: number;
   firstConfirmAt: number | null;
   secondConfirmAt: number | null;
 }
@@ -190,6 +196,16 @@ function buildReview(input: RescueLabInput, rescued: number): RescueLabReviewIte
         heard: input.evidence.radioHeard,
         actedOnSmoke: (input.evidence.doorClosedCount ?? 0) > 0,
         backdraft: Boolean(input.evidence.backdraft),
+      })
+    );
+  }
+
+  if (input.evidence.crewHoldUsed) {
+    items.push(
+      labCrewHoldReview({
+        closedCount: input.evidence.crewHoldClosedCount ?? 0,
+        closedSeconds: input.evidence.crewHoldClosedSeconds ?? 0,
+        reopenDelay: input.evidence.crewReopenDelay ?? 0,
       })
     );
   }

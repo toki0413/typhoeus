@@ -140,7 +140,40 @@ describe('救援实验结局面板', () => {
     expect(map!.textContent).toContain('居民 A');
     expect(outcome.textContent).toContain('未覆盖');
     expect(outcome.textContent).toContain('漏查');
-    expect(outcome.querySelectorAll('.rescue-lab-chain span')).toHaveLength(6);
+    expect(outcome.querySelectorAll('.rescue-lab-chain span')).toHaveLength(7);
+  });
+
+  it('复盘把班组守门、关闭时长与回门冷却写进结论', () => {
+    const root = document.getElementById('root')!;
+    const panel = createRescueLabPanel(document, root, {
+      residentList: document.getElementById('residents')!,
+      onRestore: vi.fn(),
+      onRestart: vi.fn(),
+    });
+    const held: RescueLabEvidence = {
+      ...evidence,
+      doorClosedCount: 1,
+      crewHoldUsed: true,
+      crewHoldClosedCount: 1,
+      crewHoldClosedSeconds: 12.4,
+      crewReopenDelay: 1.4,
+    };
+    const result = evaluateRescueLab({
+      elapsed: 60,
+      air: 0.5,
+      downed: false,
+      residents: [
+        { id: 'a', health: 1, dead: false, rescued: true, escorted: false, hidden: false },
+      ],
+      evidence: held,
+    });
+    panel.showResult(result, held, 60, 0.5, emptyRescueLabCheckpoints());
+    const outcome = document.getElementById('rescue-lab-outcome')!;
+    expect(outcome.textContent).toContain('班组守门');
+    expect(outcome.textContent).toContain('12 秒');
+    expect(outcome.textContent).toContain('1.4 秒');
+    expect(outcome.textContent).toContain('冷却');
+    expect(outcome.querySelectorAll('.rescue-lab-chain span')).toHaveLength(7);
   });
 
   it('班组状态与接应按钮只在可下达时出现', () => {

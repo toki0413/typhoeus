@@ -39,6 +39,7 @@ export {
   cancelLabCrew,
   createLabCrewState,
   labCrewHoldLabel,
+  labCrewHoldReview,
   labCrewText,
   orderLabCrewRelay,
   setLabCrewHold,

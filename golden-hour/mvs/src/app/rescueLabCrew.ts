@@ -3,6 +3,8 @@
  * 走廊烟量过高时队员会被烟阻挡，必须先把门关上控烟；这与门控、回燃共用同一套现场条件。
  */
 
+import type { RescueLabReviewItem } from './rescueLab';
+
 export type LabCrewPhase = 'idle' | 'relay' | 'blocked' | 'done';
 
 export interface LabCrewHoldState {
@@ -206,4 +208,30 @@ export function labCrewText(state: LabCrewState, residentName: string): string {
     return `班组：已接手 ${state.handoffs} 人`;
   }
   return '班组：楼梯口待命';
+}
+
+/** 复盘里的守门结论：班组是否按烟量关门、门关了多久、回门等了多久。 */
+export function labCrewHoldReview(input: {
+  closedCount: number;
+  closedSeconds: number;
+  reopenDelay: number;
+}): RescueLabReviewItem {
+  if (input.closedCount <= 0) {
+    return {
+      title: '班组守门：烟量没有触发自动关门',
+      body: '你安排了守门，但走廊烟量没有到警戒线，班组没有关门。守门不是必须动作：开门时间短、离开前自己关门，也能保住通道；关键是别让门在无人看管时长时间敞着。',
+      tone: 'info',
+    };
+  }
+  const closedSeconds = Math.max(0, Math.round(input.closedSeconds));
+  const delay = Math.round(Math.max(0, input.reopenDelay) * 10) / 10;
+  return {
+    title: `班组守门：烟到警戒线后关门 ${input.closedCount} 次${
+      closedSeconds > 0 ? `，门内关闭 ${closedSeconds} 秒` : ''
+    }`,
+    body: `烟量到警戒线、你又不在门口时，班组替你切断了烟流，走廊没有继续加烟。班组重开前要先冷却门板${
+      delay > 0 ? `，你在门口等了约 ${delay} 秒` : ''
+    }；这段等待是冷却，不是卡住——直接拉开热门，回燃风险会重新出现。`,
+    tone: 'good',
+  };
 }

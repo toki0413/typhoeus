@@ -32,6 +32,11 @@ export function labDecisionChain(evidence: RescueLabEvidence): LabDecisionStep[]
       state: (evidence.doorClosedCount ?? 0) > 0 ? 'done' : 'info',
     },
     {
+      id: 'guard',
+      label: '班组守门',
+      state: (evidence.crewHoldClosedCount ?? 0) > 0 ? 'done' : 'info',
+    },
+    {
       id: 'crew',
       label: '班组接应',
       state: (evidence.crewHandoffs ?? 0) > 0 ? 'done' : 'info',

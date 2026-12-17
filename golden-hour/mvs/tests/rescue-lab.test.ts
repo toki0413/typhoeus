@@ -175,6 +175,35 @@ describe('202 救援实验结局', () => {
     });
     expect(silent.review.find((item) => item.title.includes('无线电'))?.tone).toBe('warn');
   });
+
+  it('班组守门证据记录关门次数、关闭时长与回门等待', () => {
+    const held = evaluateRescueLab({
+      elapsed: 60, air: 0.4, downed: false,
+      residents: [resident('a', { rescued: true })],
+      evidence: {
+        ...evidence,
+        doorOpened: true,
+        doorClosedCount: 1,
+        crewHoldUsed: true,
+        crewHoldClosedCount: 1,
+        crewHoldClosedSeconds: 12.4,
+        crewReopenDelay: 1.6,
+      },
+    });
+    const hold = held.review.find((item) => item.title.includes('班组守门'));
+    expect(hold?.title).toContain('关门 1 次');
+    expect(hold?.title).toContain('12 秒');
+    expect(hold?.body).toContain('1.6 秒');
+    expect(hold?.tone).toBe('good');
+
+    const idle = evaluateRescueLab({
+      elapsed: 60, air: 0.4, downed: false,
+      residents: [resident('a', { rescued: true })],
+      evidence: { ...evidence, doorOpened: true, crewHoldUsed: true },
+    });
+    expect(idle.review.find((item) => item.title.includes('班组守门'))?.tone).toBe('info');
+    expect(evidence).not.toHaveProperty('crewHoldUsed');
+  });
 });
 
 describe('现场目标提示', () => {
