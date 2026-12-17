@@ -147,6 +147,17 @@ export interface ThirdPersonDebug {
     firefighter: Record<string, { shoulder: number[]; hand: number[] }>;
     residents: Array<{ root: number[]; leftHand: number[]; rightHand: number[] }>;
   };
+  /** 班组队员位置与等待状态。 */
+  crew: { visible: boolean; x: number; z: number; waiting: boolean };
+}
+
+export interface StageCrew {
+  /** 当前房间本地坐标。 */
+  x: number;
+  z: number;
+  visible: boolean;
+  /** 被烟阻挡、在楼梯口等待。 */
+  waiting: boolean;
 }
 
 export interface ThirdPersonStage {
@@ -172,6 +183,8 @@ export interface ThirdPersonStage {
   setRoom(roomId: string): void;
   /** 已打开的门 link id 列表。 */
   setDoors(openIds: string[]): void;
+  /** 班组队员：房间本地坐标；等待时显示脚下光环。 */
+  setCrew(crew: StageCrew | null): void;
   /** 画布点击拾取：地面点、房间与门。 */
   pick(ndc: { x: number; y: number }): PickResult | null;
   /** 世界点投影到页面坐标，供调试与自动化验证。 */
@@ -822,6 +835,40 @@ export function createThirdPersonStage(
     new THREE.PointLight(0xff8a2a, 0, 6, 2),
   ];
   for (const light of fireLights) roomGroup.add(light);
+
+  // —— 班组队员：低模占位，只在走廊门口接应/等待时出现 ——
+  const crewRoot = new THREE.Group();
+  crewRoot.visible = false;
+  scene.add(crewRoot);
+  let crewTarget: StageCrew | null = null;
+  let crewTime = 0;
+  const crewSuit = new THREE.MeshStandardMaterial({
+    color: 0x4a5f6e,
+    roughness: 0.8,
+    metalness: 0.08,
+  });
+  const crewBody = new THREE.Mesh(new THREE.CapsuleGeometry(0.23, 0.6, 6, 12), crewSuit);
+  crewBody.position.y = 0.78;
+  crewBody.castShadow = true;
+  crewRoot.add(crewBody);
+  const crewHead = new THREE.Mesh(
+    new THREE.SphereGeometry(0.2, 14, 12),
+    new THREE.MeshStandardMaterial({ color: 0xf0c26a, roughness: 0.4, metalness: 0.15 })
+  );
+  crewHead.position.y = 1.4;
+  crewHead.castShadow = true;
+  crewRoot.add(crewHead);
+  const crewRingMaterial = new THREE.MeshBasicMaterial({
+    color: 0xe5b567,
+    transparent: true,
+    opacity: 0.4,
+    side: THREE.DoubleSide,
+  });
+  const crewRing = new THREE.Mesh(new THREE.RingGeometry(0.28, 0.38, 24), crewRingMaterial);
+  crewRing.rotation.x = -Math.PI / 2;
+  crewRing.position.y = 0.02;
+  crewRing.visible = false;
+  crewRoot.add(crewRing);
 
   // —— 玩家：优先 GLB，失败或未加载完时用胶囊占位 ——
   const playerRoot = new THREE.Group();
@@ -1791,6 +1838,30 @@ export function createThirdPersonStage(
     characterLight.position.set(px, groundY + 2.4, pz + 1.2);
     fillLight.position.set(px, groundY + 3.1, pz - 1.6);
     applyRoleAppearance(input.role ?? 'firefighter');
+    // 班组：在楼梯口与 202 门口之间平滑移动；被烟挡住时留在原地闪环。
+    if (crewTarget?.visible) {
+      crewTime += cameraDt;
+      const cx = roomCenter.x + crewTarget.x;
+      const cz = roomCenter.z + crewTarget.z;
+      if (!crewRoot.visible) {
+        crewRoot.position.set(cx, groundY, cz);
+      } else {
+        const k = 1 - Math.exp(-6 * cameraDt);
+        crewRoot.position.x += (cx - crewRoot.position.x) * k;
+        crewRoot.position.z += (cz - crewRoot.position.z) * k;
+      }
+      crewRoot.position.y = groundY;
+      crewRoot.visible = true;
+      const cdx = playerRoot.position.x - crewRoot.position.x;
+      const cdz = playerRoot.position.z - crewRoot.position.z;
+      if (Math.hypot(cdx, cdz) > 0.08) crewRoot.rotation.y = Math.atan2(cdx, cdz);
+      crewRing.visible = crewTarget.waiting;
+      crewRingMaterial.opacity = crewTarget.waiting
+        ? 0.32 + Math.sin(crewTime * 4) * 0.14
+        : 0;
+    } else {
+      crewRoot.visible = false;
+    }
     // 瞬移/跨房间或镜头重置时，角色朝向镜头正前方，避免面对墙。
     if (snap) {
       heading = yaw + Math.PI;
@@ -2145,6 +2216,12 @@ export function createThirdPersonStage(
           rightHand: visual.arms.right.hand.getWorldPosition(new THREE.Vector3()).toArray(),
         })),
       },
+      crew: {
+        visible: crewRoot.visible,
+        x: crewRoot.position.x,
+        z: crewRoot.position.z,
+        waiting: crewRing.visible,
+      },
     };
   }
 
@@ -2269,6 +2346,9 @@ export function createThirdPersonStage(
     setFloor,
     setRoom,
     setDoors,
+    setCrew(crew: StageCrew | null) {
+      crewTarget = crew ? { ...crew } : null;
+    },
     pick,
     project,
     debug,

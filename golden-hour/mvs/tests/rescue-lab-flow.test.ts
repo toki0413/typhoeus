@@ -7,6 +7,7 @@ import {
   labCorridorSmoke,
   labFlowReview,
   labFlowText,
+  labMovementFactor,
   labSmokeLevel,
   stepLabSmoke,
 } from '../src/app/rescueLabFlow';
@@ -65,10 +66,19 @@ describe('202 门控烟流', () => {
     expect(labFlowText(0.34, true)).toContain('Q 关门控烟');
     expect(labFlowText(0.34, false)).not.toContain('Q 关门控烟');
     expect(labFlowText(0.5, false)).toContain('撤离路线受影响');
+    expect(labFlowText(0.5, true)).toContain('移动明显变慢');
+    expect(labFlowText(0.34, false)).toContain('移动变慢');
     const probe = labScenario();
     seed(probe, 0.5, 0.3);
     expect(labCorridorSmoke(probe.building).smoke).toBeCloseTo(0.3, 1);
     expect(labCorridorSmoke(probe.building).visibility).toBeLessThanOrEqual(1);
+  });
+
+  it('走廊烟量越高移动越慢，但保留完成救援的底线速度', () => {
+    expect(labMovementFactor(0.2)).toBe(1);
+    expect(labMovementFactor(0.35)).toBeLessThan(1);
+    expect(labMovementFactor(0.55)).toBeCloseTo(0.75, 2);
+    expect(labMovementFactor(0.9)).toBeCloseTo(0.75, 2);
   });
 
   it('复盘区分关门控烟、放任烟流和短时开门三种结果', () => {

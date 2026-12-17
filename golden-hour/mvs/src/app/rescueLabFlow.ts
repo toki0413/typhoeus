@@ -90,12 +90,18 @@ export function labSmokeLevel(smoke: number): LabSmokeLevel {
   return 'safe';
 }
 
+/** 走廊能见度差时的移动折减；最低保留 75%，不让烟量直接判死。 */
+export function labMovementFactor(smoke: number): number {
+  const t = clamp01((smoke - 0.2) / 0.35);
+  return 1 - t * 0.25;
+}
+
 /** 面板里的走廊烟量行；开门时同时提示关门控烟的按键。 */
 export function labFlowText(smoke: number, doorOpenNow: boolean): string {
   const percent = Math.round(clamp01(smoke) * 100);
   const tail = doorOpenNow ? ' · Q 关门控烟' : '';
-  if (smoke >= 0.45) return `走廊烟量 ${percent}% · 撤离路线受影响${tail}`;
-  if (smoke >= 0.3) return `走廊烟量 ${percent}% · 能见度下降${tail}`;
+  if (smoke >= 0.45) return `走廊烟量 ${percent}% · 撤离路线受影响，移动明显变慢${tail}`;
+  if (smoke >= 0.3) return `走廊烟量 ${percent}% · 能见度下降，移动变慢${tail}`;
   return `走廊烟量 ${percent}% · 能见度尚可${tail}`;
 }
 

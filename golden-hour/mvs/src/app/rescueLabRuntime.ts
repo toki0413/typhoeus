@@ -26,6 +26,7 @@ export {
   labCorridorSmoke,
   labFlowReview,
   labFlowText,
+  labMovementFactor,
   labSmokeLevel,
   stepLabSmoke,
 } from './rescueLabFlow';

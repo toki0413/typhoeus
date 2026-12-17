@@ -185,6 +185,10 @@ function ensureStyles(doc: Document): void {
     .rescue-lab-crew-order { width: 100%; margin: 7px 0 2px; padding: 8px 10px; border: 1px solid #72a7d8; border-radius: 8px; background: rgba(114,167,216,.08); color: #bcd5eb; font: 12px/1.3 var(--sans, sans-serif); cursor: pointer; }
     .rescue-lab-crew-order[hidden] { display: none; }
     .rescue-lab-crew-order:disabled { opacity: .4; cursor: default; }
+    body.rescue-lab-mode.lab-smoke-warn::after,
+    body.rescue-lab-mode.lab-smoke-heavy::after { content: ''; position: fixed; inset: 0; z-index: 2; pointer-events: none; }
+    body.rescue-lab-mode.lab-smoke-warn::after { background: radial-gradient(ellipse at center, rgba(18,20,22,0) 45%, rgba(18,20,22,.34) 100%); }
+    body.rescue-lab-mode.lab-smoke-heavy::after { background: radial-gradient(ellipse at center, rgba(18,20,22,.06) 30%, rgba(18,20,22,.62) 100%); }
     .rescue-lab-map { display: block; width: 100%; max-width: 330px; height: auto; margin: 10px auto 0; border-radius: 8px; background: rgba(255,255,255,.02); }
     .rescue-lab-map-legend { display: flex; justify-content: center; gap: 12px; margin: 6px 0 2px; color: #8f99a3; font: 10px/1.3 var(--sans, sans-serif); }
     .rescue-lab-map-legend i { display: inline-block; width: 7px; height: 7px; margin-right: 4px; border-radius: 50%; vertical-align: middle; }

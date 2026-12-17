@@ -296,6 +296,7 @@ if (stage3d) {
               return {
                 smoke: +flow.smoke.toFixed(3),
                 visibility: +flow.visibility.toFixed(3),
+                moveFactor: +(labRuntime?.labMovementFactor(flow.smoke) ?? 1).toFixed(3),
                 doorOpen: roomOf(LAB_ROOM).openings.door.open,
                 openSeconds: +(labEvidence.doorOpenSeconds ?? 0).toFixed(2),
                 closedCount: labEvidence.doorClosedCount ?? 0,
@@ -307,7 +308,7 @@ if (stage3d) {
         ? { heard: labEvidence.radioHeard ?? 0, line: labRadioLine, tone: labRadioTone }
         : null,
       labCrew: isRescueLab
-        ? { ...labCrew, handoffs: labEvidence.crewHandoffs ?? labCrew.handoffs }
+        ? { ...labCrew, handoffs: labEvidence.crewHandoffs ?? labCrew.handoffs, visual: labCrewVisual() }
         : null,
     }),
   };
@@ -1827,6 +1828,36 @@ function orderLabCrew(): void {
     labCrew.phase === 'blocked' ? 'danger' : 'ok'
   );
   updateHud();
+}
+
+/** 班组在走廊里的可见位置：待命/受阻在楼梯口，接应时移到 202 门口。 */
+function labCrewVisual(): { x: number; z: number; visible: boolean; waiting: boolean } | null {
+  if (!isRescueLab || currentRoom !== LAB_CORRIDOR || !floorPlan) return null;
+  const plan = floorPlan.byId[LAB_CORRIDOR];
+  const doorLink = lab202Link();
+  const stairLink = def.building.links.find(
+    (link) =>
+      (link.a === LAB_CORRIDOR && link.b === 'stair-F1') ||
+      (link.b === LAB_CORRIDOR && link.a === 'stair-F1')
+  );
+  const portIn = (link: RoomLink) => {
+    const ports = doorPort(def.building, link);
+    return ports && plan ? (link.a === LAB_CORRIDOR ? ports.a : ports.b) : null;
+  };
+  if (!plan || !doorLink || !stairLink) return null;
+  const doorEntry = portIn(doorLink);
+  const stairEntry = portIn(stairLink);
+  if (!doorEntry || !stairEntry) return null;
+  const point =
+    labCrew.phase === 'relay'
+      ? entryPoint(plan, doorEntry, 1.1)
+      : entryPoint(plan, stairEntry, 1.2);
+  return {
+    x: point.x,
+    z: point.z,
+    visible: true,
+    waiting: labCrew.phase === 'blocked',
+  };
 }
 
 /** 隔着关闭的 202 门板浇水：消耗水带，降低门温并把门打湿。 */
@@ -5297,6 +5328,11 @@ function updateHud(): void {
     }
   }
   if (isLesson && !smokeTrainingMode) renderLessonActions();
+  const corridorSmokeNow =
+    isRescueLab && labRuntime ? labRuntime.labCorridorSmoke(def.building).smoke : 0;
+  document.body.classList.toggle('lab-smoke-warn', isRescueLab && corridorSmokeNow >= 0.3);
+  document.body.classList.toggle('lab-smoke-heavy', isRescueLab && corridorSmokeNow >= 0.45);
+  stage3d?.setCrew(isRescueLab ? labCrewVisual() : null);
   // 任意房间都能走动：触屏方向键在未结束、未答题时保持可用。
   document.body.classList.toggle('can-move', !ended && !quizOpen);
   document.body.classList.toggle('lesson-mode', isLesson);
@@ -6203,7 +6239,13 @@ function updateWorld(dt: number): void {
           const global = { x: center.x + actor.x, z: center.z + actor.z };
           const len = Math.hypot(lastMove.x, lastMove.z) || 1;
           // 速度向量长度表示加减速程度；归一化只用于方向。
-          const step = actorSpeed(actor, 2.2) * dt * Math.min(1, len);
+          const smokeSlow =
+            isRescueLab && currentRoom === LAB_CORRIDOR && labRuntime
+              ? labRuntime.labMovementFactor(
+                  labRuntime.labCorridorSmoke(def.building).smoke
+                )
+              : 1;
+          const step = actorSpeed(actor, 2.2) * dt * Math.min(1, len) * smokeSlow;
           const target = {
             x: global.x + (lastMove.x / len) * step,
             z: global.z + (lastMove.z / len) * step,
