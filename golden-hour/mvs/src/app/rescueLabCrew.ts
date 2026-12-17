@@ -5,6 +5,15 @@
 
 export type LabCrewPhase = 'idle' | 'relay' | 'blocked' | 'done';
 
+export interface LabCrewHoldState {
+  /** 玩家是否让班组在 202 门口守门。 */
+  active: boolean;
+  /** 门是班组按烟量关上的；只有这种门会由班组冷却后重开。 */
+  closed: boolean;
+  /** 玩家回到门口后，班组冷却门板的累计时间。 */
+  cooling: number;
+}
+
 export interface LabCrewState {
   phase: LabCrewPhase;
   /** 正在接应的居民；idle/done 时为 null。 */
@@ -13,6 +22,7 @@ export interface LabCrewState {
   elapsed: number;
   /** 本局已接手的居民数。 */
   handoffs: number;
+  hold: LabCrewHoldState;
 }
 
 export const LAB_CREW_SMOKE_LIMIT = 0.45;
@@ -20,9 +30,99 @@ export const LAB_CREW_SMOKE_LIMIT = 0.45;
 export const LAB_CREW_SMOKE_RESUME = 0.4;
 /** 班组从门口接手到送往出口所需时间。 */
 export const LAB_CREW_SECONDS = 2.5;
+/** 走廊烟量达到这里（与面板的警戒线一致），守门的班组会主动关门控烟。 */
+export const LAB_CREW_CLOSE_SMOKE = 0.3;
+/** 玩家回到门口后，班组冷却门板再开门的时间。 */
+export const LAB_CREW_OPEN_DELAY = 1.2;
 
 export function createLabCrewState(): LabCrewState {
-  return { phase: 'idle', residentId: null, elapsed: 0, handoffs: 0 };
+  return {
+    phase: 'idle',
+    residentId: null,
+    elapsed: 0,
+    handoffs: 0,
+    hold: { active: false, closed: false, cooling: 0 },
+  };
+}
+
+/** 开/关守门指令；接应进行中不允许切换，避免任务互相打断。 */
+export function setLabCrewHold(state: LabCrewState, active: boolean): LabCrewState {
+  if (state.phase === 'relay' || state.phase === 'blocked') return state;
+  return {
+    ...state,
+    hold: {
+      active,
+      closed: active ? state.hold.closed : false,
+      cooling: 0,
+    },
+  };
+}
+
+export interface LabCrewHoldStep {
+  state: LabCrewState;
+  /** 班组本步应关门控烟。 */
+  closeDoor: boolean;
+  /** 班组本步应冷却后开门。 */
+  openDoor: boolean;
+}
+
+/**
+ * 守门：门开且烟高、玩家不在门口时关门；玩家回到门口后先冷却再开。
+ * 只接管“班组自己关上的门”，不会把玩家手动关的门擅自打开。
+ */
+export function stepLabCrewHold(
+  state: LabCrewState,
+  dt: number,
+  input: { doorOpen: boolean; smoke: number; playerNear: boolean }
+): LabCrewHoldStep {
+  const hold = state.hold;
+  if (!hold.active || state.phase === 'relay' || state.phase === 'blocked') {
+    return { state, closeDoor: false, openDoor: false };
+  }
+  if (input.doorOpen) {
+    if (hold.closed) {
+      return {
+        state: { ...state, hold: { ...hold, closed: false, cooling: 0 } },
+        closeDoor: false,
+        openDoor: false,
+      };
+    }
+    if (input.smoke >= LAB_CREW_CLOSE_SMOKE && !input.playerNear) {
+      return {
+        state: { ...state, hold: { ...hold, closed: true, cooling: 0 } },
+        closeDoor: true,
+        openDoor: false,
+      };
+    }
+    return { state, closeDoor: false, openDoor: false };
+  }
+  if (!hold.closed) return { state, closeDoor: false, openDoor: false };
+  if (!input.playerNear) {
+    return {
+      state: hold.cooling > 0 ? { ...state, hold: { ...hold, cooling: 0 } } : state,
+      closeDoor: false,
+      openDoor: false,
+    };
+  }
+  const cooling = hold.cooling + Math.max(0, dt);
+  if (cooling >= LAB_CREW_OPEN_DELAY) {
+    return {
+      state: { ...state, hold: { ...hold, closed: false, cooling: 0 } },
+      closeDoor: false,
+      openDoor: true,
+    };
+  }
+  return {
+    state: { ...state, hold: { ...hold, cooling } },
+    closeDoor: false,
+    openDoor: false,
+  };
+}
+
+/** 守门按钮文案。 */
+export function labCrewHoldLabel(state: LabCrewState): string {
+  if (state.phase === 'relay' || state.phase === 'blocked') return '班组正在接应';
+  return state.hold.active ? '取消班组守门' : '班组守门（烟高自动关门）';
 }
 
 /** 下达到门口的接应指令；烟太大时直接进入等待，而不是拒绝。 */
@@ -93,6 +193,14 @@ export function labCrewText(state: LabCrewState, residentName: string): string {
   }
   if (state.phase === 'blocked') {
     return '班组：楼梯口被烟阻挡，先关门控烟';
+  }
+  if (state.hold.active) {
+    if (state.hold.closed) {
+      return state.hold.cooling > 0
+        ? '班组：守门中 · 正在冷却门板…'
+        : '班组：守门中 · 已关门控烟';
+    }
+    return '班组：守门中 · 烟高时自动关门';
   }
   if (state.handoffs > 0) {
     return `班组：已接手 ${state.handoffs} 人`;

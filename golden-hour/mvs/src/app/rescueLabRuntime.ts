@@ -38,9 +38,12 @@ export {
 export {
   cancelLabCrew,
   createLabCrewState,
+  labCrewHoldLabel,
   labCrewText,
   orderLabCrewRelay,
+  setLabCrewHold,
   stepLabCrew,
+  stepLabCrewHold,
 } from './rescueLabCrew';
 export {
   checkpointsAfterRescueLabRestore,

@@ -147,22 +147,45 @@ describe('救援实验结局面板', () => {
     const root = document.getElementById('root')!;
     const residents = document.getElementById('residents')!;
     const onCrewOrder = vi.fn();
+    const onCrewHold = vi.fn();
     const panel = createRescueLabPanel(document, root, {
       residentList: residents,
       onRestore: vi.fn(),
       onRestart: vi.fn(),
       onCrewOrder,
+      onCrewHold,
     });
-    panel.update({ guidance: '继续', crew: '班组：正在门口接应 居民 A…', crewOrder: true });
+    panel.update({
+      guidance: '继续',
+      crew: '班组：正在门口接应 居民 A…',
+      crewOrder: true,
+      crewHold: '班组守门（烟高自动关门）',
+      crewHoldAvailable: true,
+    });
     const line = root.querySelector<HTMLElement>('[data-rescue-lab-crew]')!;
     const button = root.querySelector<HTMLButtonElement>('[data-lab-crew]')!;
+    const holdButton = root.querySelector<HTMLButtonElement>('[data-lab-hold]')!;
     expect(line.hidden).toBe(false);
     expect(line.textContent).toContain('接应');
     expect(button.hidden).toBe(false);
     button.click();
     expect(onCrewOrder).toHaveBeenCalledTimes(1);
-    panel.update({ guidance: '继续', crew: '班组：楼梯口待命' });
+    expect(holdButton.hidden).toBe(false);
+    expect(holdButton.textContent).toContain('守门');
+    holdButton.click();
+    expect(onCrewHold).toHaveBeenCalledTimes(1);
+    panel.update({
+      guidance: '继续',
+      crew: '班组：守门中 · 已关门控烟',
+      crewHold: '取消班组守门',
+      crewHoldActive: true,
+      crewHoldAvailable: true,
+    });
+    expect(holdButton.textContent).toContain('取消');
+    expect(holdButton.classList.contains('active')).toBe(true);
+    panel.update({ guidance: '继续', crew: '班组：楼梯口待命', crewHoldAvailable: false });
     expect(button.hidden).toBe(true);
+    expect(holdButton.hidden).toBe(true);
   });
 
   it('进行中只渲染引导和居民列表，不显示旧路线或常驻回溯按钮', () => {

@@ -41,7 +41,13 @@ describe('救援实验检查点快照', () => {
       walkedLinkIds: ['L5'],
       search: { searchedPointIds: ['cabinet'], progress: { id: 'sofa', elapsed: 0.4, duration: 1.6 } },
       radio: { seenAt: { 'door-hot': 3 }, lastAt: 3 },
-      crew: { phase: 'relay' as const, residentId: 'a', elapsed: 1, handoffs: 0 },
+      crew: {
+        phase: 'relay' as const,
+        residentId: 'a',
+        elapsed: 1,
+        handoffs: 0,
+        hold: { active: true, closed: false, cooling: 0 },
+      },
     };
     const checkpoint = createRescueLabCheckpoint('door', input);
 
@@ -70,7 +76,13 @@ describe('救援实验检查点快照', () => {
     expect(checkpoint.search.progress).toEqual({ id: 'sofa', elapsed: 0.4, duration: 1.6 });
     expect(checkpoint.loadout.extinguisher.charge).toBe(1);
     expect(checkpoint.radio?.seenAt['door-hot']).toBe(3);
-    expect(checkpoint.crew).toEqual({ phase: 'relay', residentId: 'a', elapsed: 1, handoffs: 0 });
+    expect(checkpoint.crew).toEqual({
+      phase: 'relay',
+      residentId: 'a',
+      elapsed: 1,
+      handoffs: 0,
+      hold: { active: true, closed: false, cooling: 0 },
+    });
     expect(() => structuredClone(checkpoint)).not.toThrow();
   });
 

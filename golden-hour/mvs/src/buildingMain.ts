@@ -669,7 +669,13 @@ let labRadioState: LabRadioState = { seenAt: {}, lastAt: -6 };
 let labRadioLine = '';
 let labRadioTone: 'info' | 'warn' | 'danger' = 'info';
 /** 班组接应状态；检查点会一起恢复。 */
-let labCrew: LabCrewState = { phase: 'idle', residentId: null, elapsed: 0, handoffs: 0 };
+let labCrew: LabCrewState = {
+  phase: 'idle',
+  residentId: null,
+  elapsed: 0,
+  handoffs: 0,
+  hold: { active: false, closed: false, cooling: 0 },
+};
 
 function labFeedbackResident(item: ResidentState): RescueLabFeedbackResident {
   return {
@@ -783,7 +789,14 @@ function restoreLabCheckpoint(kind: RescueLabCheckpointKind): void {
   labRadioTone = 'info';
   labCrew = checkpoint.crew
     ? structuredClone(checkpoint.crew)
-    : labRuntime?.createLabCrewState() ?? { phase: 'idle', residentId: null, elapsed: 0, handoffs: 0 };
+    : labRuntime?.createLabCrewState() ?? {
+        phase: 'idle',
+        residentId: null,
+        elapsed: 0,
+        handoffs: 0,
+        hold: { active: false, closed: false, cooling: 0 },
+      };
+  if (!labCrew.hold) labCrew = { ...labCrew, hold: { active: false, closed: false, cooling: 0 } };
   lessonSearchedPoints.clear();
   for (const id of checkpoint.search.searchedPointIds) lessonSearchedPoints.add(id);
   usedProps.clear();
@@ -1736,7 +1749,7 @@ function labDoorAnyNear(): boolean {
 }
 
 /** 关门控烟：切断烟流，但门内重新进入缺氧闷烧，再开门要重新评估回燃。 */
-function closeLab202Door(): void {
+function closeLab202Door(byCrew = false): void {
   const link = lab202Link();
   if (!link) return;
   const a = def.building.rooms[link.a]?.room;
@@ -1747,8 +1760,13 @@ function closeLab202Door(): void {
   labEvidence.doorClosedCount = (labEvidence.doorClosedCount ?? 0) + 1;
   stage3d?.setDoors([...openedLinks]);
   audio.cue('door');
-  addLog('202 门已关闭：烟流被切断，门内重新闷烧。', 'ok');
-  showCaption('消防员', '门关上了，烟流被切断；再开门前先看门温。');
+  if (byCrew) {
+    addLog('班组按烟量关闭 202 门，切断烟流。', 'ok');
+    showCaption('无线电', '走廊烟量高，班组关门控烟。');
+  } else {
+    addLog('202 门已关闭：烟流被切断，门内重新闷烧。', 'ok');
+    showCaption('消防员', '门关上了，烟流被切断；再开门前先看门温。');
+  }
   updateHud();
 }
 
@@ -1758,6 +1776,45 @@ function toggleLab202Door(): void {
   const room = roomOf(LAB_ROOM);
   if (!room.openings.door.open) return;
   closeLab202Door();
+}
+
+/** 班组重开自己关上的门：先打湿门板，避免把热门重新拉开。 */
+function crewOpenDoor(): void {
+  const link = lab202Link();
+  if (!link || !floorPlan) return;
+  const room = roomOf(LAB_ROOM);
+  room.openings.door.wet = Math.max(room.openings.door.wet, 0.7);
+  room.openings.door.temp = Math.min(room.openings.door.temp, 0.12);
+  const ports = doorPort(def.building, link);
+  const plan = floorPlan.byId[currentRoom];
+  const port = ports && plan ? (link.a === currentRoom ? ports.a : ports.b) : null;
+  if (!port) return;
+  openDoor(port);
+  addLog('班组已冷却门板并打开 202 门。', 'ok');
+  showCaption('无线电', '门板已冷却，班组开门。');
+}
+
+/** 切换班组守门：烟高时自动关门，玩家回到门口后冷却再开。 */
+function toggleLabCrewHold(): void {
+  if (!isRescueLab || !labRuntime) return;
+  if (labCrew.phase === 'relay' || labCrew.phase === 'blocked') {
+    addLog('班组正在接应，先完成交接再切换守门。', 'danger');
+    return;
+  }
+  const wasClosed = labCrew.hold.closed;
+  labCrew = labRuntime.setLabCrewHold(labCrew, !labCrew.hold.active);
+  if (!labCrew.hold.active && wasClosed && !roomOf(LAB_ROOM).openings.door.open) {
+    // 取消守门前把班组关上的门冷却打开，避免把玩家关在室内。
+    crewOpenDoor();
+    addLog('班组离开前已冷却并打开 202 门。', 'info');
+  }
+  addLog(
+    labCrew.hold.active
+      ? '班组已到门口守门：烟量高时会自动关门。'
+      : '班组已取消守门，返回楼梯口。',
+    'ok'
+  );
+  updateHud();
 }
 
 /** 实验烟流：开门把 202 的烟带进走廊；关门后走廊缓慢排烟。 */
@@ -1785,6 +1842,15 @@ function stepLabCrewSim(dt: number): void {
     return;
   }
   const smoke = labRuntime.labCorridorSmoke(def.building).smoke;
+  // 守门指令先于接应推进：烟高且玩家不在门口时由班组关门。
+  const hold = labRuntime.stepLabCrewHold(labCrew, dt, {
+    doorOpen: roomOf(LAB_ROOM).openings.door.open,
+    smoke,
+    playerNear: labDoorPointIn(LAB_ROOM) || labDoorPointIn(LAB_CORRIDOR),
+  });
+  labCrew = hold.state;
+  if (hold.closeDoor) closeLab202Door(true);
+  if (hold.openDoor) crewOpenDoor();
   const step = labRuntime.stepLabCrew(labCrew, dt, smoke);
   labCrew = step.state;
   if (!step.completedId) return;
@@ -1849,7 +1915,7 @@ function labCrewVisual(): { x: number; z: number; visible: boolean; waiting: boo
   const stairEntry = portIn(stairLink);
   if (!doorEntry || !stairEntry) return null;
   const point =
-    labCrew.phase === 'relay'
+    labCrew.phase === 'relay' || labCrew.hold.active
       ? entryPoint(plan, doorEntry, 1.1)
       : entryPoint(plan, stairEntry, 1.2);
   return {
@@ -2368,16 +2434,19 @@ function nearestPort(kinds: Array<'door' | 'window' | 'breach'>): {
 /** 开门：记录 link、同步两端房间的门开启位与渲染。 */
 function openDoor(port: DoorPort): void {
   const linkBeforeOpen = roomLinkById(port.linkId);
-  const firstLab202Open = isRescueLab && !labEvidence.doorOpened && isLab202Link(linkBeforeOpen);
+  const lab202Open = isRescueLab && isLab202Link(linkBeforeOpen);
+  const firstLab202Open = lab202Open && !labEvidence.doorOpened;
   if (firstLab202Open) ensureLabDoorCheckpoint();
-  // 开门是回燃的唯一判定点：先记录门板条件，再决定是否埋下延迟的点火。
-  if (firstLab202Open && labRuntime) {
+  // 每次打开 202 门都重新判定回燃；首次开门同时留下复盘用的门板条件。
+  if (lab202Open && labRuntime) {
     const labRoom = roomOf(LAB_ROOM);
     const doorState = labRuntime.syncLabDoorHeat(labRoom);
-    labEvidence.doorRiskAtOpen = doorState.risk;
-    labEvidence.doorTempAtOpen = doorState.temp;
-    labEvidence.doorWetAtOpen = doorState.wet;
-    if (labRuntime.labDoorBackdraft(doorState)) {
+    if (firstLab202Open) {
+      labEvidence.doorRiskAtOpen = doorState.risk;
+      labEvidence.doorTempAtOpen = doorState.temp;
+      labEvidence.doorWetAtOpen = doorState.wet;
+    }
+    if (!labEvidence.backdraft && labRuntime.labDoorBackdraft(doorState)) {
       labEvidence.doorBackdraftPending = true;
       labRoom.pendingBackdraft = true;
       labRoom.lastOpened = 'door';
@@ -2515,6 +2584,7 @@ if (isRescueLab) {
         onRestore: restoreLabCheckpoint,
         onRestart: restartRescueLab,
         onCrewOrder: orderLabCrew,
+        onCrewHold: toggleLabCrewHold,
       });
     }
     ensureLabDoorCheckpoint();
@@ -5314,6 +5384,9 @@ function updateHud(): void {
         crewResident ? residentDisplayName(crewResident) : ''
       ),
       crewOrder: Boolean(crewOrderId),
+      crewHold: labRuntime.labCrewHoldLabel(labCrew),
+      crewHoldActive: labCrew.hold.active,
+      crewHoldAvailable: labCrew.phase !== 'relay' && labCrew.phase !== 'blocked',
     });
     if (
       !labDoorWarned &&

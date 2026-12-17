@@ -1,11 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import {
+  LAB_CREW_OPEN_DELAY,
   LAB_CREW_SECONDS,
   cancelLabCrew,
   createLabCrewState,
+  labCrewHoldLabel,
   labCrewText,
   orderLabCrewRelay,
+  setLabCrewHold,
   stepLabCrew,
+  stepLabCrewHold,
 } from '../src/app/rescueLabCrew';
 
 describe('202 班组接应', () => {
@@ -50,6 +54,34 @@ describe('202 班组接应', () => {
     expect(labCrewText(createLabCrewState(), '')).toContain('待命');
     expect(labCrewText(orderLabCrewRelay(createLabCrewState(), 'a', 0.2), '居民 A')).toContain('接应');
     expect(labCrewText(orderLabCrewRelay(createLabCrewState(), 'a', 0.6), '居民 A')).toContain('被烟阻挡');
-    expect(labCrewText({ phase: 'done', residentId: null, elapsed: 0, handoffs: 2 }, '')).toContain('2 人');
+    expect(labCrewText({ phase: 'done', residentId: null, elapsed: 0, handoffs: 2, hold: { active: false, closed: false, cooling: 0 } }, '')).toContain('2 人');
+  });
+
+  it('守门只在烟高且玩家不在门口时关门，玩家返回后冷却再开', () => {
+    let state = setLabCrewHold(createLabCrewState(), true);
+    expect(state.hold.active).toBe(true);
+    let step = stepLabCrewHold(state, 0.1, { doorOpen: true, smoke: 0.28, playerNear: false });
+    expect(step.closeDoor).toBe(false);
+    step = stepLabCrewHold(state, 0.1, { doorOpen: true, smoke: 0.32, playerNear: false });
+    expect(step.closeDoor).toBe(true);
+    expect(step.state.hold.closed).toBe(true);
+    state = step.state;
+    step = stepLabCrewHold(state, 0.1, { doorOpen: false, smoke: 0.2, playerNear: false });
+    expect(step.openDoor).toBe(false);
+    step = stepLabCrewHold(state, LAB_CREW_OPEN_DELAY, { doorOpen: false, smoke: 0.2, playerNear: true });
+    expect(step.openDoor).toBe(true);
+    expect(step.state.hold.closed).toBe(false);
+  });
+
+  it('烟高时不会把玩家关在门口，接应中也不能切换守门', () => {
+    const active = setLabCrewHold(createLabCrewState(), true);
+    const near = stepLabCrewHold(active, 0.1, { doorOpen: true, smoke: 0.6, playerNear: true });
+    expect(near.closeDoor).toBe(false);
+    const relay = orderLabCrewRelay(active, 'a', 0.2);
+    expect(setLabCrewHold(relay, false)).toBe(relay);
+    const hold = stepLabCrewHold(relay, 0.1, { doorOpen: true, smoke: 0.6, playerNear: false });
+    expect(hold.closeDoor).toBe(false);
+    expect(labCrewHoldLabel(active)).toContain('取消');
+    expect(labCrewHoldLabel(relay)).toContain('正在接应');
   });
 });
