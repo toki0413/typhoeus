@@ -84,6 +84,42 @@ describe('救援实验结局面板', () => {
     expect(outcome.hidden).toBe(true);
   });
 
+  it('覆盖行点名未查区域，结局卡片给出扇区平面图', () => {
+    const root = document.getElementById('root')!;
+    const residents = document.getElementById('residents')!;
+    const panel = createRescueLabPanel(document, root, {
+      residentList: residents,
+      onRestore: vi.fn(),
+      onRestart: vi.fn(),
+    });
+    panel.update({ guidance: '继续', coverage: '搜索覆盖 1/3 · 未查：沙发后、桌下' });
+    const line = root.querySelector<HTMLElement>('[data-rescue-lab-coverage]')!;
+    expect(line.hidden).toBe(false);
+    expect(line.textContent).toContain('1/3');
+    expect(line.textContent).toContain('沙发后');
+
+    const coverageEvidence: RescueLabEvidence = { ...evidence, searchedSectors: ['cabinet'] };
+    const result = evaluateRescueLab({
+      elapsed: 60,
+      air: 0.4,
+      downed: false,
+      residents: [
+        { id: 'a', health: 1, dead: false, rescued: true, escorted: false, hidden: false },
+      ],
+      evidence: coverageEvidence,
+    });
+    panel.showResult(result, coverageEvidence, 60, 0.4, emptyRescueLabCheckpoints(), [
+      { x: -1.7, z: -1.5, state: 'rescued', label: '居民 A' },
+    ]);
+    const outcome = document.getElementById('rescue-lab-outcome')!;
+    const map = outcome.querySelector('.rescue-lab-map');
+    expect(map).not.toBeNull();
+    expect(map!.textContent).toContain('柜侧深处');
+    expect(map!.textContent).toContain('居民 A');
+    expect(outcome.textContent).toContain('未覆盖');
+    expect(outcome.textContent).toContain('漏查');
+  });
+
   it('进行中只渲染引导和居民列表，不显示旧路线或常驻回溯按钮', () => {
     const root = document.getElementById('root')!;
     const residents = document.getElementById('residents')!;

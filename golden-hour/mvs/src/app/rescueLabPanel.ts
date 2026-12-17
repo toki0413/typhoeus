@@ -8,6 +8,7 @@ import type { ScenarioDefinition } from '../sim/spatial/scene';
 import type { SearchProgress } from './sceneActions';
 import type { RescueLabEvidence, RescueLabResult } from './rescueLab';
 import type { RescueLabWarning } from './rescueLabFeedback';
+import { LAB_SECTORS, labSectorCoverage } from './rescueLabSectors';
 
 export type RescueLabCheckpointKind = 'door' | 'firstRescue' | 'secondRescue';
 
@@ -82,6 +83,16 @@ export interface RescueLabPanelOptions {
 export interface RescueLabPanelUpdate {
   guidance: string;
   warning?: RescueLabWarning | null;
+  /** 搜索覆盖摘要；未查扇区会直接点名。 */
+  coverage?: string;
+}
+
+/** 复盘平面图上的居民位置；state 决定颜色。 */
+export interface RescueLabMapMark {
+  x: number;
+  z: number;
+  state: 'rescued' | 'lost' | 'waiting';
+  label: string;
 }
 
 export interface RescueLabPanelApi {
@@ -91,7 +102,8 @@ export interface RescueLabPanelApi {
     evidence: RescueLabEvidence,
     elapsed: number,
     air: number,
-    checkpoints: RescueLabCheckpoints
+    checkpoints: RescueLabCheckpoints,
+    marks?: RescueLabMapMark[]
   ) => void;
   hideResult: () => void;
 }
@@ -132,6 +144,14 @@ function ensureStyles(doc: Document): void {
     .rescue-lab-topline .rescue-lab-restart { width: auto; min-width: 82px; min-height: 30px; flex: 0 0 auto; padding: 4px 9px; text-align: center; border: 1px solid #303842; border-radius: 7px; background: transparent; color: #aeb6bf; font: 10px/1.2 var(--sans, sans-serif); cursor: pointer; }
     .rescue-lab-restart:hover { border-color: #e5b567; color: #e5b567; }
     .rescue-lab-guide { margin: 0; color: var(--accent, #e5b567); font: 12px/1.65 var(--sans, sans-serif); }
+    .rescue-lab-coverage { margin: 4px 0 0; color: #98a1aa; font: 10px/1.45 var(--mono, monospace); }
+    .rescue-lab-coverage[hidden] { display: none; }
+    .rescue-lab-map { display: block; width: 100%; max-width: 330px; height: auto; margin: 10px auto 0; border-radius: 8px; background: rgba(255,255,255,.02); }
+    .rescue-lab-map-legend { display: flex; justify-content: center; gap: 12px; margin: 6px 0 2px; color: #8f99a3; font: 10px/1.3 var(--sans, sans-serif); }
+    .rescue-lab-map-legend i { display: inline-block; width: 7px; height: 7px; margin-right: 4px; border-radius: 50%; vertical-align: middle; }
+    .rescue-lab-map-legend .ok i { background: #6fbf9a; }
+    .rescue-lab-map-legend .bad i { background: #c8563f; }
+    .rescue-lab-map-legend .who i { background: #e5b567; }
     .rescue-lab-warning { display: none; margin: 7px 0 0; padding: 7px 9px; border-left: 2px solid #e5b567; border-radius: 5px; background: rgba(229,181,103,.08); color: #efd39b; font: 12px/1.55 var(--sans, sans-serif); }
     .rescue-lab-warning.show { display: block; }
     .rescue-lab-warning.danger { border-left-color: #e06a4a; background: rgba(224,106,74,.1); color: #f2c0b2; }
@@ -233,6 +253,30 @@ export function rescueLabReviewItems(
   return items.slice(0, 4);
 }
 
+/** 结局平面图：绿=已覆盖、红=未覆盖，居民点按状态着色。 */
+function rescueLabMap(evidence: RescueLabEvidence, marks: RescueLabMapMark[]): string {
+  const covered = new Set(labSectorCoverage(evidence.searchedSectors ?? []).covered.map((s) => s.id));
+  const sectors = LAB_SECTORS.map((sector) => {
+    const color = covered.has(sector.id) ? '#6fbf9a' : '#c8563f';
+    return `<g>
+      <circle cx="${sector.x}" cy="${sector.z}" r="${(sector.radius * 0.55).toFixed(2)}" fill="${color}" fill-opacity=".16" stroke="${color}" stroke-opacity=".7" stroke-width=".05"/>
+      <text x="${sector.x}" y="${(sector.z + 0.09).toFixed(2)}" text-anchor="middle" font-size=".26" fill="#d7dee5">${sector.label}</text>
+    </g>`;
+  }).join('');
+  const people = marks.map((mark) => {
+    const color = mark.state === 'rescued' ? '#6fbf9a' : mark.state === 'lost' ? '#c8563f' : '#e5b567';
+    return `<circle cx="${mark.x.toFixed(2)}" cy="${mark.z.toFixed(2)}" r=".15" fill="${color}" stroke="#0d1216" stroke-width=".04"><title>${mark.label}</title></circle>`;
+  }).join('');
+  return `<svg class="rescue-lab-map" viewBox="-2.7 -2.4 5.4 4.8" role="img" aria-label="202 房间搜索覆盖示意">
+    <rect x="-2.5" y="-2.2" width="5" height="4.4" rx=".08" fill="rgba(255,255,255,.03)" stroke="#3a444e" stroke-width=".06"/>
+    <line x1="-2.5" y1="-.6" x2="-2.5" y2=".6" stroke="#e5b567" stroke-width=".12"/>
+    <text x="-2.32" y=".08" font-size=".2" fill="#e5b567">门</text>
+    ${sectors}
+    ${people}
+  </svg>
+  <div class="rescue-lab-map-legend"><span class="ok"><i></i>已覆盖</span><span class="bad"><i></i>未覆盖</span><span class="who"><i></i>居民位置</span></div>`;
+}
+
 export function createRescueLabPanel(
   doc: Document,
   root: HTMLElement,
@@ -247,6 +291,7 @@ export function createRescueLabPanel(
       <button type="button" class="rescue-lab-restart" data-lab-restart>重开本局</button>
     </div>
     <p class="rescue-lab-guide" data-rescue-lab-guide></p>
+    <p class="rescue-lab-coverage" data-rescue-lab-coverage></p>
     <p class="rescue-lab-warning" data-rescue-lab-warning role="status" aria-live="polite" hidden></p>
     <div data-rescue-lab-residents></div>
   `;
@@ -256,6 +301,7 @@ export function createRescueLabPanel(
   options.residentList.hidden = false;
 
   const guide = root.querySelector<HTMLElement>('[data-rescue-lab-guide]')!;
+  const coverageLine = root.querySelector<HTMLElement>('[data-rescue-lab-coverage]')!;
   const warning = root.querySelector<HTMLElement>('[data-rescue-lab-warning]')!;
 
   const outcome = doc.createElement('section');
@@ -269,6 +315,8 @@ export function createRescueLabPanel(
   return {
     update(state) {
       guide.textContent = state.guidance;
+      coverageLine.textContent = state.coverage ?? '';
+      coverageLine.hidden = !state.coverage;
       const nextWarning = state.warning ?? null;
       warning.textContent = nextWarning?.text ?? '';
       warning.hidden = !nextWarning;
@@ -276,14 +324,16 @@ export function createRescueLabPanel(
       warning.classList.toggle('danger', nextWarning?.tone === 'danger');
       warning.classList.toggle('info', nextWarning?.tone === 'info');
     },
-    showResult(result, evidence, elapsed, air, checkpoints) {
+    showResult(result, evidence, elapsed, air, checkpoints, marks = []) {
       const review = rescueLabReviewItems(result, evidence);
+      const map = rescueLabMap(evidence, marks);
       outcome.innerHTML = `
         <div class="rescue-lab-card">
           <p class="rescue-lab-kicker">202 救援实验 · 本局记录</p>
           <h2 id="rescue-lab-outcome-title">${result.title}</h2>
           <p class="rescue-lab-summary">${result.summary}</p>
           <p class="rescue-lab-stats">救出 ${result.rescued} · 失去 ${result.lost} · 等待 ${result.waiting}<br>用时 ${formatRescueLabTime(elapsed)} · 剩余空气 ${Math.round(air * 100)}%</p>
+          ${map}
           <ol>${review.map((item) => `
             <li class="${item.tone}"><b>${item.title}</b><p>${item.body}</p></li>
           `).join('')}</ol>

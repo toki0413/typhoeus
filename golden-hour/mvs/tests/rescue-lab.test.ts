@@ -73,6 +73,18 @@ describe('202 救援实验结局', () => {
     expect(result.review.some((item) => item.body.includes('低姿'))).toBe(true);
     expect(result.review.every((item) => item.body.length > 20)).toBe(true);
   });
+
+  it('有扇区证据时复盘点名漏查位置，而不是只说完成数量', () => {
+    const result = evaluateRescueLab({
+      elapsed: 60, air: 0.4, downed: false,
+      residents: [resident('a', { rescued: true }), resident('b', { rescued: true })],
+      evidence: { ...evidence, searchedSectors: ['cabinet'] },
+    });
+    const search = result.review.find((item) => item.title.includes('搜索'));
+    expect(search?.title).toContain('1/3');
+    expect(search?.title).toContain('沙发后');
+    expect(search?.tone).toBe('warn');
+  });
 });
 
 describe('现场目标提示', () => {
@@ -81,5 +93,15 @@ describe('现场目标提示', () => {
     expect(rescueLabGuidance('room-202-F1', [resident('a'), resident('b', { hidden: true })], { ...evidence, doorOpened: true })).toContain('敲击声');
     expect(rescueLabGuidance('room-202-F1', [resident('a', { escorted: true }), resident('b', { hidden: true })], { ...evidence, doorOpened: true })).toContain('门口');
     expect(rescueLabGuidance('room-202-F1', [resident('a', { rescued: true }), resident('b')], { ...evidence, doorOpened: true, firstConfirmAt: 20 })).toContain('另一名');
+  });
+
+  it('现场无人但仍有未覆盖扇区时，提示不能据此判定清空', () => {
+    const text = rescueLabGuidance(
+      'room-202-F1',
+      [resident('a', { rescued: true })],
+      { ...evidence, doorOpened: true, searchedSectors: ['cabinet'] }
+    );
+    expect(text).toContain('未确认');
+    expect(text).toContain('沙发后');
   });
 });

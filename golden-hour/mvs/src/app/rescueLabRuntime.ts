@@ -7,6 +7,13 @@ export {
   rescueLabResidentStatus,
 } from './rescueLabFeedback';
 export {
+  LAB_SECTORS,
+  labCoverageText,
+  labSectorCoverage,
+  labSectorFacing,
+  nearestLabSector,
+} from './rescueLabSectors';
+export {
   checkpointsAfterRescueLabRestore,
   createRescueLabCheckpoint,
   createRescueLabPanel,
@@ -21,5 +28,7 @@ export type {
   RescueLabCheckpoint,
   RescueLabCheckpointKind,
   RescueLabCheckpoints,
+  RescueLabMapMark,
   RescueLabPanelApi,
 } from './rescueLabPanel';
+export type { LabSector, LabSectorCoverage } from './rescueLabSectors';

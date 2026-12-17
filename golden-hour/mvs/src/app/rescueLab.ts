@@ -1,5 +1,7 @@
 /** 202 救援实验：目标、结局与复盘均来自本局真实状态。 */
 
+import { labCoverageReview, labSectorCoverage } from './rescueLabSectors';
+
 export interface RescueLabResident {
   id: string;
   health: number;
@@ -13,6 +15,8 @@ export interface RescueLabEvidence {
   doorOpened: boolean;
   lowStanceSeconds: number;
   searchCount: number;
+  /** 已覆盖的扇区 id；缺省时回退到 searchCount 的旧文案。 */
+  searchedSectors?: string[];
   firstConfirmAt: number | null;
   secondConfirmAt: number | null;
 }
@@ -125,7 +129,9 @@ function buildReview(input: RescueLabInput, rescued: number): RescueLabReviewIte
     tone: lowStanceSeconds >= 3 ? 'good' : 'warn',
   });
 
-  if (input.evidence.searchCount === 0) {
+  if (input.evidence.searchedSectors) {
+    items.push(labCoverageReview(labSectorCoverage(input.evidence.searchedSectors)));
+  } else if (input.evidence.searchCount === 0) {
     items.push({
       title: '搜索：没有完成角落排查',
       body: '未排查柜侧、桌下和卫生间等位置时，不能根据第一眼判断屋内无人。呼救声、敲击声和居民回应可以缩小范围；标记已查区域能避免重复搜索。',
@@ -169,6 +175,12 @@ export function rescueLabGuidance(
     return evidence.firstConfirmAt === null
       ? '发现居民：能配合者可牵引，昏迷者只能背负。带向门口完成交接。'
       : '一人已交接。根据空气、烟热和另一名居民的状态，决定立即返回还是先撤离。';
+  }
+  const coverage = evidence.searchedSectors ? labSectorCoverage(evidence.searchedSectors) : null;
+  if (coverage && coverage.missed.length > 0) {
+    return `还有 ${coverage.missed.length} 个扇区未确认（${coverage.missed
+      .map((sector) => sector.blind)
+      .join('、')}）。带着已知的人撤离，还是继续搜完，由你判断。`;
   }
   return '确认现场已无等待者，准备在门口完成交接。';
 }

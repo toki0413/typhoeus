@@ -188,6 +188,7 @@ import type {
   RescueLabCheckpoints,
   RescueLabPanelApi,
 } from './app/rescueLabPanel';
+import type { LabSector } from './app/rescueLabSectors';
 
 /** 仅实验模式加载的代码块；普通建筑与课程不下载这些界面和复盘逻辑。 */
 type RescueLabRuntime = typeof import('./app/rescueLabRuntime');
@@ -261,6 +262,10 @@ if (stage3d) {
         id: item.id, x: item.x, z: item.z, hidden: item.hidden,
         escorted: item.escorted, rescued: item.rescued, dead: item.dead,
       })),
+      searchedSectors: [...lessonSearchedPoints],
+      labCoverage: labRuntime
+        ? labRuntime.labSectorCoverage(lessonSearchedPoints).covered.length
+        : 0,
     }),
   };
 }
@@ -798,6 +803,10 @@ function restartRescueLab(): void {
 
 function showRescueLabResult(): void {
   if (!isRescueLab || !crowd || !labRuntime) return;
+  const evidence: RescueLabEvidence = {
+    ...labEvidence,
+    searchedSectors: [...lessonSearchedPoints],
+  };
   const result = labRuntime.evaluateRescueLab({
     elapsed: labElapsed,
     air: actor.air,
@@ -810,7 +819,7 @@ function showRescueLabResult(): void {
       escorted: resident.escorted,
       hidden: resident.hidden,
     })),
-    evidence: { ...labEvidence },
+    evidence,
   });
   if (result.status === 'playing') return;
   ended = true;
@@ -823,10 +832,16 @@ function showRescueLabResult(): void {
   updateHud();
   labPanel?.showResult(
     result,
-    { ...labEvidence },
+    evidence,
     labElapsed,
     actor.air,
-    labCheckpoints
+    labCheckpoints,
+    crowd.residents.map((resident) => ({
+      x: resident.x,
+      z: resident.z,
+      state: resident.rescued ? 'rescued' : resident.dead ? 'lost' : 'waiting',
+      label: residentDisplayName(resident),
+    }))
   );
 }
 
@@ -1505,11 +1520,18 @@ function finishLessonSearchPoint(point: SearchPoint): void {
   pendingLessonSearchPoint = null;
   if (isRescueLab) {
     labEvidence.searchCount += 1;
+    labEvidence.searchedSectors = [...lessonSearchedPoints];
     if (point.id === 'cabinet') {
       const hidden = crowd?.residents.find((item) => item.id === 'lab-202-b');
       if (hidden && !hidden.rescued) hidden.hidden = false;
     }
-    addLog(`已排查${point.label}。`, 'ok');
+    const coverage = labRuntime?.labSectorCoverage(lessonSearchedPoints);
+    addLog(
+      coverage
+        ? `已排查${point.label}（覆盖 ${coverage.covered.length}/${coverage.total}）。`
+        : `已排查${point.label}。`,
+      'ok'
+    );
     syncResidents();
     updateHud();
     return;
@@ -1533,10 +1555,27 @@ function finishLessonSearchPoint(point: SearchPoint): void {
 }
 
 function lessonNearestSearch(): SearchPoint | null {
-  if ((!isLesson && !isRescueLab) || (isLesson && lessonRole !== 'firefighter') || currentRoom !== LAB_ROOM) {
-    return null;
+  if (currentRoom !== LAB_ROOM) return null;
+  if (isRescueLab) {
+    // 实验用扇区覆盖：站进臂展并大致面向该侧，才允许按住 E 推进。
+    if (!labRuntime) return null;
+    const near = labRuntime.nearestLabSector(actor, lessonSearchedPoints);
+    if (!near) return null;
+    if (!labRuntime.labSectorFacing(actor, stage3d ? stage3d.cameraYaw() : 0, near.sector)) return null;
+    return { id: near.sector.id, label: near.sector.label, x: near.sector.x, z: near.sector.z };
   }
+  if (!isLesson || lessonRole !== 'firefighter') return null;
   return nearestSearchPoint(LESSON_SEARCH_POINTS, lessonSearchedPoints, actor, 1.8);
+}
+
+/** 站在未覆盖扇区旁但背对它时，给出可执行的转身提示，而不是静默无反应。 */
+function labFacingHint(): LabSector | null {
+  if (!isRescueLab || !labRuntime || currentRoom !== LAB_ROOM) return null;
+  const near = labRuntime.nearestLabSector(actor, lessonSearchedPoints);
+  if (!near) return null;
+  return labRuntime.labSectorFacing(actor, stage3d ? stage3d.cameraYaw() : 0, near.sector)
+    ? null
+    : near.sector;
 }
 
 function updateLessonSearch(dt: number): boolean {
@@ -2340,7 +2379,15 @@ function startSceneRescue(): boolean {
     stopAutoWalk();
     return true;
   }
-  if (!target) return false;
+  if (!target) {
+    const facing = labFacingHint();
+    if (facing) {
+      showCaption('消防员', `转身面向${facing.label}再排查；背对区域不算检查过。`);
+      addLog(`未面向${facing.label}，搜索没有推进。`, 'info');
+      return true;
+    }
+    return false;
+  }
   rescueHold = true;
   rescueProgress = null;
   stopAutoWalk();
@@ -4054,7 +4101,8 @@ function updateInteract(): void {
   const sceneRescueProgress = document.getElementById('scene-rescue-progress') as HTMLProgressElement | null;
   if (sceneRescue && sceneRescueLabel) {
     const searchTarget = lessonNearestSearch();
-    const show = Boolean(scene.resident || scene.escorted || scene.progress || searchTarget);
+    const facingHint = searchTarget ? null : labFacingHint();
+    const show = Boolean(scene.resident || scene.escorted || scene.progress || searchTarget || facingHint);
     sceneRescue.classList.toggle('show', show);
     sceneRescue.setAttribute('aria-hidden', String(!show));
     if (scene.searchProgress && searchTarget) {
@@ -4068,6 +4116,9 @@ function updateInteract(): void {
       }
     } else if (searchTarget) {
       sceneRescueLabel.textContent = `排查${searchTarget.label} · 按住 E`;
+      if (sceneRescueProgress) sceneRescueProgress.hidden = true;
+    } else if (facingHint) {
+      sceneRescueLabel.textContent = `转身面向${facingHint.label}`;
       if (sceneRescueProgress) sceneRescueProgress.hidden = true;
     } else if (scene.progress) {
       sceneRescueLabel.textContent = scene.progress.verb === 'carry' ? '背起中…' : '扶起中…';
@@ -4846,9 +4897,11 @@ function updateHud(): void {
       addLog(event.text, event.tone === 'danger' ? 'danger' : 'info');
       audio.cue(event.sound);
     }
+    labEvidence.searchedSectors = [...lessonSearchedPoints];
     labPanel?.update({
       guidance: labRuntime.rescueLabGuidance(currentRoom, crowd.residents, labEvidence),
       warning: labRuntime.rescueLabCurrentWarning(feedbackResidents, actor.air),
+      coverage: labRuntime.labCoverageText(labRuntime.labSectorCoverage(lessonSearchedPoints)),
     });
   }
   if (isLesson && !smokeTrainingMode) renderLessonActions();
