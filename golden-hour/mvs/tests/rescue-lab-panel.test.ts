@@ -176,6 +176,44 @@ describe('救援实验结局面板', () => {
     expect(outcome.querySelectorAll('.rescue-lab-chain span')).toHaveLength(7);
   });
 
+  it('复盘展示能力画像与状态', () => {
+    const root = document.getElementById('root')!;
+    const panel = createRescueLabPanel(document, root, {
+      residentList: document.getElementById('residents')!,
+      onRestore: vi.fn(),
+      onRestart: vi.fn(),
+    });
+    const skilled: RescueLabEvidence = {
+      ...evidence,
+      doorRiskAtOpen: 0.2,
+      doorTempAtOpen: 0.2,
+      doorWetAtOpen: 0.7,
+      doorCooledSeconds: 1,
+      corridorSmokePeak: 0.32,
+      doorOpenSeconds: 10,
+      doorClosedCount: 1,
+      radioHeard: 1,
+      searchedSectors: ['cabinet', 'sofa', 'table'],
+      crewHandoffs: 1,
+    };
+    const result = evaluateRescueLab({
+      elapsed: 70,
+      air: 0.5,
+      downed: false,
+      residents: [
+        { id: 'a', health: 1, dead: false, rescued: true, escorted: false, hidden: false },
+      ],
+      evidence: skilled,
+    });
+    panel.showResult(result, skilled, 70, 0.5, emptyRescueLabCheckpoints());
+    const outcome = document.getElementById('rescue-lab-outcome')!;
+    expect(outcome.textContent).toContain('能力画像');
+    expect(outcome.querySelectorAll('.rescue-lab-skill')).toHaveLength(5);
+    expect(outcome.querySelectorAll('.rescue-lab-skill[data-status="mastered"]')).toHaveLength(5);
+    expect(outcome.textContent).toContain('熟练');
+    expect(outcome.textContent).toContain('门控与开门判断');
+  });
+
   it('班组状态与接应按钮只在可下达时出现', () => {
     const root = document.getElementById('root')!;
     const residents = document.getElementById('residents')!;

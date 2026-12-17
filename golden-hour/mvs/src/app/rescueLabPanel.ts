@@ -224,6 +224,16 @@ function ensureStyles(doc: Document): void {
     #rescue-lab-outcome .rescue-lab-chain span { padding: 3px 7px; border: 1px solid #3a444e; border-radius: 999px; color: #8f99a3; font: 10px/1.3 var(--sans, sans-serif); }
     #rescue-lab-outcome .rescue-lab-chain span[data-state="done"] { border-color: #6fbf9a; color: #a9dcc4; background: rgba(111,191,154,.08); }
     #rescue-lab-outcome .rescue-lab-chain span[data-state="missed"] { border-color: #c8563f; color: #f0a08c; background: rgba(200,86,63,.08); }
+    #rescue-lab-outcome .rescue-lab-skills { display: grid; gap: 6px; margin: 0 0 12px; }
+    #rescue-lab-outcome .rescue-lab-skills-head { margin: 0; color: #7f8790; font: 10px/1.3 var(--mono, monospace); letter-spacing: .06em; }
+    #rescue-lab-outcome .rescue-lab-skill { display: grid; grid-template-columns: auto 1fr; gap: 2px 8px; padding: 7px 9px; border: 1px solid #303842; border-radius: 8px; }
+    #rescue-lab-outcome .rescue-lab-skill b { color: #d9e2ea; font: 11px/1.4 var(--sans, sans-serif); font-weight: 600; }
+    #rescue-lab-outcome .rescue-lab-skill em { justify-self: end; color: #8f99a3; font: 10px/1.4 var(--sans, sans-serif); font-style: normal; }
+    #rescue-lab-outcome .rescue-lab-skill small { grid-column: 1 / -1; color: #98a1aa; font: 10px/1.45 var(--sans, sans-serif); }
+    #rescue-lab-outcome .rescue-lab-skill[data-status="mastered"] { border-color: rgba(111,191,154,.45); }
+    #rescue-lab-outcome .rescue-lab-skill[data-status="mastered"] em { color: #a9dcc4; }
+    #rescue-lab-outcome .rescue-lab-skill[data-status="risky"] { border-color: rgba(229,181,103,.45); }
+    #rescue-lab-outcome .rescue-lab-skill[data-status="risky"] em { color: #efd39b; }
     #rescue-lab-outcome ol { display: grid; gap: 9px; margin: 0 0 18px; padding: 0; list-style: none; text-align: left; }
     #rescue-lab-outcome li { padding: 9px 11px; border-left: 2px solid #65717d; background: rgba(255,255,255,.035); }
     #rescue-lab-outcome li.good { border-left-color: #6fbf9a; }
@@ -416,6 +426,21 @@ export function createRescueLabPanel(
       const chain = `<div class="rescue-lab-chain">${labDecisionChain(evidence)
         .map((step) => `<span data-state="${step.state}">${step.label}</span>`)
         .join('')}</div>`;
+      const skillStatus = { mastered: '熟练', risky: '需复练', pending: '未涉及' } as const;
+      const skills = result.competencies ?? [];
+      const skillsHtml = skills.length
+        ? `<div class="rescue-lab-skills">
+            <p class="rescue-lab-skills-head">能力画像 · 来自本局证据</p>
+            ${skills
+              .map(
+                (skill) => `<div class="rescue-lab-skill" data-status="${skill.status}">
+                  <b>${skill.title}</b><em>${skillStatus[skill.status]}</em>
+                  <small>${skill.detail}</small>
+                </div>`
+              )
+              .join('')}
+          </div>`
+        : '';
       outcome.innerHTML = `
         <div class="rescue-lab-card">
           <p class="rescue-lab-kicker">202 救援实验 · 本局记录</p>
@@ -423,6 +448,7 @@ export function createRescueLabPanel(
           <p class="rescue-lab-summary">${result.summary}</p>
           <p class="rescue-lab-stats">救出 ${result.rescued} · 失去 ${result.lost} · 等待 ${result.waiting}<br>用时 ${formatRescueLabTime(elapsed)} · 剩余空气 ${Math.round(air * 100)}%</p>
           ${chain}
+          ${skillsHtml}
           ${map}
           <ol>${review.map((item) => `
             <li class="${item.tone}"><b>${item.title}</b><p>${item.body}</p></li>

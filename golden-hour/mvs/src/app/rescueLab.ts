@@ -5,6 +5,7 @@ import { labDoorReview, type LabDoorState } from './rescueLabDoor';
 import { labFlowReview } from './rescueLabFlow';
 import { labRadioReview } from './rescueLabRadio';
 import { labCrewHoldReview } from './rescueLabCrew';
+import { labMisconceptions, labSkills, type LabSkill } from './rescueLabCompetency';
 
 export interface RescueLabResident {
   id: string;
@@ -69,6 +70,8 @@ export interface RescueLabResult {
   lost: number;
   waiting: number;
   review: RescueLabReviewItem[];
+  /** 能力画像：本局证据对应到的能力状态。 */
+  competencies: LabSkill[];
 }
 
 export function evaluateRescueLab(input: RescueLabInput): RescueLabResult {
@@ -77,6 +80,7 @@ export function evaluateRescueLab(input: RescueLabInput): RescueLabResult {
   const lost = residents.filter((item) => item.dead && !item.rescued).length;
   const waiting = residents.length - rescued - lost;
   const review = buildReview(input, rescued);
+  const competencies = labSkills(input.evidence);
 
   if (input.downed) {
     return {
@@ -87,6 +91,7 @@ export function evaluateRescueLab(input: RescueLabInput): RescueLabResult {
       lost,
       waiting,
       review,
+      competencies,
     };
   }
   if (residents.length > 0 && rescued === residents.length) {
@@ -98,6 +103,7 @@ export function evaluateRescueLab(input: RescueLabInput): RescueLabResult {
       lost,
       waiting,
       review,
+      competencies,
     };
   }
   if (residents.length > 0 && lost === residents.length) {
@@ -109,6 +115,7 @@ export function evaluateRescueLab(input: RescueLabInput): RescueLabResult {
       lost,
       waiting,
       review,
+      competencies,
     };
   }
   if (waiting === 0 && lost > 0) {
@@ -120,6 +127,7 @@ export function evaluateRescueLab(input: RescueLabInput): RescueLabResult {
       lost,
       waiting,
       review,
+      competencies,
     };
   }
   return {
@@ -130,6 +138,7 @@ export function evaluateRescueLab(input: RescueLabInput): RescueLabResult {
     lost,
     waiting,
     review,
+    competencies,
   };
 }
 
@@ -167,6 +176,11 @@ function buildReview(input: RescueLabInput, rescued: number): RescueLabReviewIte
       body: '你通过靠近和观察排除了部分盲区。真实搜救中还要区分“看过”和“确认无人”，并把未查区域、居民位置和撤离路线及时报告给后续队员。',
       tone: 'info',
     });
+  }
+
+  // 误区放在门控与烟流解释之前：先点出可避免的动作，再给事实依据。
+  for (const item of labMisconceptions(input.evidence)) {
+    items.push({ title: item.title, body: item.body, tone: item.tone });
   }
 
   if (input.evidence.doorOpened && input.evidence.doorRiskAtOpen !== undefined) {

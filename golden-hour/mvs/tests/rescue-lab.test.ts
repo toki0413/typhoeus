@@ -204,6 +204,31 @@ describe('202 救援实验结局', () => {
     expect(idle.review.find((item) => item.title.includes('班组守门'))?.tone).toBe('info');
     expect(evidence).not.toHaveProperty('crewHoldUsed');
   });
+
+  it('复盘输出五项能力画像，并点名可避免的误区', () => {
+    const result = evaluateRescueLab({
+      elapsed: 90, air: 0.35, downed: false,
+      residents: [resident('a', { rescued: true })],
+      evidence: {
+        ...evidence,
+        doorOpened: true,
+        doorRiskAtOpen: 0.55,
+        doorTempAtOpen: 0.5,
+        doorWetAtOpen: 0,
+        doorOpenSeconds: 60,
+        corridorSmokePeak: 0.5,
+        radioHeard: 2,
+        searchedSectors: ['cabinet'],
+      },
+    });
+    expect(result.competencies).toHaveLength(5);
+    expect(result.competencies.find((item) => item.id === 'door-control')?.status).toBe('risky');
+    expect(result.competencies.find((item) => item.id === 'search-coverage')?.status).toBe('risky');
+    const titles = result.review.map((item) => item.title);
+    expect(titles.some((title) => title.includes('误区：门板还热就开门'))).toBe(true);
+    expect(titles.some((title) => title.includes('漏查'))).toBe(true);
+    expect(titles.some((title) => title.includes('忽略无线电') || title.includes('没行动'))).toBe(true);
+  });
 });
 
 describe('现场目标提示', () => {
