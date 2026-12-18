@@ -9,6 +9,24 @@ import * as THREE from 'three';
 import { ROOM_SIZE_M } from '../sim/spatial/coords';
 import { CELL_SIZE, clamp01, type RoomState } from '../sim/spatial/fields';
 import type { DoorPort, FloorPlan, RoomPlan, Side } from '../sim/spatial/floorLayout';
+import {
+  createBed,
+  createBookshelf,
+  createChair,
+  createCoffeeTable,
+  createDesk,
+  createDrum,
+  createFridge,
+  createFurnitureMaterials,
+  createKitchenCounter,
+  createNightstand,
+  createPlant,
+  createRug,
+  createShoeRack,
+  createSofa,
+  createTvStand,
+  createWardrobe,
+} from './furniture';
 
 const ROOM = ROOM_SIZE_M;
 const WALL_H = 2.7;
@@ -121,11 +139,11 @@ export function createFloorWorld(
   const roomTileMaterials = new Map<string, THREE.MeshStandardMaterial[]>();
 
   const wallMaterial = new THREE.MeshStandardMaterial({
-    color: 0x3a4550,
+    color: 0x333d47,
     roughness: 0.9,
     metalness: 0.03,
   });
-  const slabMaterial = new THREE.MeshStandardMaterial({ color: 0x171d23, roughness: 1 });
+  const slabMaterial = new THREE.MeshStandardMaterial({ color: 0x121820, roughness: 1 });
   const doorMaterial = new THREE.MeshStandardMaterial({
     color: 0x5a4630,
     roughness: 0.75,
@@ -138,16 +156,9 @@ export function createFloorWorld(
     transparent: true,
     opacity: 0.32,
   });
-  const furnitureMaterial = new THREE.MeshStandardMaterial({ color: 0x6b5140, roughness: 0.95 });
-  const fabricMaterial = new THREE.MeshStandardMaterial({ color: 0x7d6b58, roughness: 1 });
-  const beddingMaterial = new THREE.MeshStandardMaterial({ color: 0x8b8579, roughness: 1 });
-  const woodMaterial = new THREE.MeshStandardMaterial({ color: 0x594434, roughness: 0.88 });
-  const metalMaterial = new THREE.MeshStandardMaterial({ color: 0x59636c, roughness: 0.5, metalness: 0.35 });
-  const drumMaterial = new THREE.MeshStandardMaterial({
-    color: 0x3c4a3a,
-    metalness: 0.4,
-    roughness: 0.5,
-  });
+  /** 家具统一走倒角资产与配套材质，避免盒子叠盒子的“灰模感”。 */
+  const mats = createFurnitureMaterials();
+  const trimMaterial = new THREE.MeshStandardMaterial({ color: 0xb9b2a4, roughness: 0.7, metalness: 0.02 });
 
   const addMesh = (
     mesh: THREE.Mesh,
@@ -205,6 +216,33 @@ export function createFloorWorld(
     const sorted = [...ports].sort((a, b) => a.offset - b.offset);
     let cursor = -half;
 
+    /** 墙体朝向房间内侧的方向；踢脚线与门套都贴在这一面。 */
+    const inward =
+      axis === 'z'
+        ? Math.sign(room.center.z - boundary) || 1
+        : Math.sign(room.center.x - boundary) || 1;
+    const innerFace = WALL_THICK / 2 + 0.02;
+
+    const skirting = (from: number, to: number): void => {
+      const length = to - from;
+      if (length <= 0.02) return;
+      const mesh = new THREE.Mesh(
+        axis === 'z'
+          ? new THREE.BoxGeometry(0.035, 0.1, length)
+          : new THREE.BoxGeometry(length, 0.1, 0.035),
+        trimMaterial
+      );
+      const along = center + (from + to) / 2;
+      mesh.position.set(
+        axis === 'z' ? boundary + inward * innerFace : along,
+        0.05,
+        axis === 'z' ? along : boundary + inward * innerFace
+      );
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      group.add(mesh);
+    };
+
     const segment = (from: number, to: number, y0: number, y1: number): void => {
       const length = to - from;
       if (length <= 0.001 || y1 - y0 <= 0.001) return;
@@ -228,6 +266,32 @@ export function createFloorWorld(
       mesh.material = wallMaterial.clone();
       mesh.userData.wallOccluder = true;
       addMesh(mesh);
+      // 落地墙段补踢脚线；门窗上方过梁不补。
+      if (y0 === 0) skirting(from, to);
+    };
+
+    /** 门洞内侧的门套：两条立边 + 一条上边，遮住墙板断面的毛边。 */
+    const doorCasing = (port: DoorPort): void => {
+      if (port.kind !== 'door') return;
+      const face = boundary + inward * innerFace;
+      const trimAt = (along: number, height: number, y: number, alongSize: number): void => {
+        const mesh = new THREE.Mesh(
+          axis === 'z'
+            ? new THREE.BoxGeometry(0.03, height, alongSize)
+            : new THREE.BoxGeometry(alongSize, height, 0.03),
+          trimMaterial
+        );
+        mesh.position.set(
+          axis === 'z' ? face : center + along,
+          y,
+          axis === 'z' ? center + along : face
+        );
+        mesh.castShadow = true;
+        group.add(mesh);
+      };
+      trimAt(port.offset - port.width / 2 - 0.035, 2.14, 1.07, 0.07);
+      trimAt(port.offset + port.width / 2 + 0.035, 2.14, 1.07, 0.07);
+      trimAt(port.offset, 0.07, 2.1, port.width + 0.15);
     };
 
     for (const port of sorted) {
@@ -239,6 +303,7 @@ export function createFloorWorld(
       cursor = end;
 
       const along = center + port.offset;
+      doorCasing(port);
       // 门洞/打开后的门板也需要可点；透明命中区不参与镜头遮挡。
       const doorHit = new THREE.Mesh(
         new THREE.BoxGeometry(
@@ -271,6 +336,37 @@ export function createFloorWorld(
           axis === 'z' ? along : boundary
         );
         addMesh(pane, group, false);
+        // 窗帘：一根杆 + 两片布，窗外不一定有景，但窗内要有生活痕迹。
+        const face = boundary + inward * innerFace;
+        const rod = new THREE.Mesh(
+          axis === 'z'
+            ? new THREE.CylinderGeometry(0.014, 0.014, port.width + 0.34, 8)
+            : new THREE.CylinderGeometry(0.014, 0.014, port.width + 0.34, 8),
+          mats.metal
+        );
+        if (axis === 'z') rod.rotation.x = Math.PI / 2;
+        else rod.rotation.z = Math.PI / 2;
+        rod.position.set(
+          axis === 'z' ? face : along,
+          2.16,
+          axis === 'z' ? along : face
+        );
+        group.add(rod);
+        for (const direction of [-1, 1]) {
+          const curtain = new THREE.Mesh(
+            axis === 'z'
+              ? new THREE.BoxGeometry(0.05, 1.42, 0.34)
+              : new THREE.BoxGeometry(0.34, 1.42, 0.05),
+            mats.fabricDark
+          );
+          curtain.position.set(
+            axis === 'z' ? face - inward * 0.03 : along + direction * (port.width / 2 + 0.05),
+            1.42,
+            axis === 'z' ? along + direction * (port.width / 2 + 0.05) : face - inward * 0.03
+          );
+          curtain.castShadow = true;
+          group.add(curtain);
+        }
       } else {
         const width = port.width * 0.94;
         const panel = new THREE.Mesh(
@@ -290,6 +386,21 @@ export function createFloorWorld(
         panel.userData.wallOccluder = true;
         panel.userData.doorOccluder = true;
         addMesh(panel);
+        // 门把手随门板一起滑动，位置按门板局部坐标算，避免开门后把手留在原地。
+        for (const face of [-1, 1]) {
+          const handle = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.011, 0.011, 0.13, 8),
+            mats.metal
+          );
+          if (axis === 'z') {
+            handle.rotation.x = Math.PI / 2;
+            handle.position.set(face * 0.045, 0.04, width / 2 - 0.11);
+          } else {
+            handle.rotation.z = Math.PI / 2;
+            handle.position.set(width / 2 - 0.11, 0.04, face * 0.045);
+          }
+          panel.add(handle);
+        }
         doorMeshLinks.set(panel, port.linkId);
         doorVisuals.set(port.linkId, {
           mesh: panel,
@@ -309,50 +420,49 @@ export function createFloorWorld(
     const isBedroom = room.id.includes('201') || room.id.includes('205');
     const isKitchen = room.id.includes('203');
     const isStudy = room.id.includes('204');
+    const cx = room.center.x;
+    const cz = room.center.z;
+
+    /**
+     * 摆放资产：整组加入层世界，组内每个实心网格都登记为相机遮挡物，
+     * 接触阴影贴片（noCollide）不参与射线，否则相机贴地时会被“空气墙”顶住。
+     */
+    const place = (object: THREE.Object3D, x: number, z: number, rotationY = 0): void => {
+      object.position.set(x, 0, z);
+      object.rotation.y = rotationY;
+      group.add(object);
+      object.traverse((child) => {
+        if (child instanceof THREE.Mesh && !child.userData.noCollide) colliders.push(child);
+      });
+    };
 
     if (isBedroom) {
-      // 床架、床垫、枕头与床头柜让 201 一眼像住宅卧室。
-      const frame = addMesh(new THREE.Mesh(new THREE.BoxGeometry(1.65, 0.28, 2.15), woodMaterial));
-      frame.position.set(room.center.x + 1.45, 0.22, room.center.z - 1.35);
-      const mattress = addMesh(new THREE.Mesh(new THREE.BoxGeometry(1.52, 0.24, 2.02), beddingMaterial), group, false);
-      mattress.position.set(room.center.x + 1.45, 0.46, room.center.z - 1.35);
-      const pillow = addMesh(new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.13, 0.38), fabricMaterial), group, false);
-      pillow.position.set(room.center.x + 1.45, 0.63, room.center.z - 2.08);
-      const cabinet = addMesh(new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.58, 0.52), woodMaterial));
-      cabinet.position.set(room.center.x - 0.1, 0.29, room.center.z - 2.15);
+      place(createBed(mats), cx + 1.45, cz - 1.35);
+      place(createNightstand(mats), cx + 0.4, cz - 2.3);
+      place(createWardrobe(mats), cx - 2.3, cz + 1.5, Math.PI);
+      place(createChair(mats), cx - 1.55, cz - 0.35, -Math.PI / 2);
+      place(createRug(mats, 2.2, 1.5), cx + 1.2, cz + 0.35);
     } else {
-      const sofa = addMesh(new THREE.Mesh(new THREE.BoxGeometry(1.65, 0.42, 0.78), fabricMaterial));
-      sofa.position.set(room.center.x + 1.55, 0.28, room.center.z + 1.72);
-      const back = addMesh(new THREE.Mesh(new THREE.BoxGeometry(1.65, 0.72, 0.18), furnitureMaterial));
-      back.position.set(room.center.x + 1.55, 0.66, room.center.z + 2.05);
-      const table = addMesh(new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.08, 0.65), woodMaterial), group, false);
-      table.position.set(room.center.x + 1.45, 0.43, room.center.z + 0.65);
-      for (const dx of [-0.45, 0.45]) {
-        const leg = addMesh(new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.4, 0.07), woodMaterial), group, false);
-        leg.position.set(room.center.x + 1.45 + dx, 0.22, room.center.z + 0.65);
-      }
+      place(createSofa(mats), cx + 1.5, cz + 1.6, Math.PI);
+      place(createCoffeeTable(mats), cx + 1.4, cz + 0.45);
+      place(createTvStand(mats), cx + 1.4, cz - 2.5);
+      place(createBookshelf(mats), cx - 2.35, cz - 0.6, Math.PI / 2);
+      place(createDrum(mats), cx - 1.9, cz + 1.6);
+      place(createRug(mats, 2.7, 1.9), cx + 1.25, cz + 0.85);
     }
 
     if (isKitchen) {
-      const counter = addMesh(new THREE.Mesh(new THREE.BoxGeometry(2.5, 0.82, 0.58), furnitureMaterial));
-      counter.position.set(room.center.x + 0.8, 0.41, room.center.z - 2.25);
-      const hob = addMesh(new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.035, 0.46), metalMaterial), group, false);
-      hob.position.set(room.center.x + 1.1, 0.84, room.center.z - 2.25);
+      place(createKitchenCounter(mats), cx + 0.7, cz - 2.4);
+      place(createFridge(mats), cx - 1.9, cz - 2.45);
     } else if (isStudy) {
-      const desk = addMesh(new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.09, 0.7), woodMaterial));
-      desk.position.set(room.center.x - 1.25, 0.74, room.center.z - 1.8);
-      const chair = addMesh(new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.46, 0.48), fabricMaterial));
-      chair.position.set(room.center.x - 1.25, 0.28, room.center.z - 0.95);
-    } else if (!isBedroom) {
-      const drum = addMesh(
-        new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.26, 0.62, 14), drumMaterial)
-      );
-      drum.position.set(room.center.x - 1.45, 0.31, room.center.z + 1.05);
+      place(createDesk(mats), cx - 1.3, cz - 2.1);
+      place(createChair(mats), cx - 1.3, cz - 1.4, Math.PI);
+      place(createBookshelf(mats), cx + 2.35, cz - 0.3, -Math.PI / 2);
     }
 
-    // 房门侧的鞋架与墙上小牌：低遮挡，不阻挡可行走路径。
-    const rack = addMesh(new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.42, 0.28), woodMaterial), group, false);
-    rack.position.set(room.center.x - 2.35, 0.21, room.center.z - 1.85);
+    // 门侧鞋架与角落绿植：低遮挡，不阻挡可行走路径。
+    place(createShoeRack(mats), cx - 2.35, cz - 1.95, Math.PI / 2);
+    place(createPlant(mats), cx - 2.45, cz + 2.35);
   };
 
   for (const room of plan.rooms) {

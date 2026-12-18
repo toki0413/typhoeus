@@ -6,7 +6,8 @@ type Draw = (ctx: CanvasRenderingContext2D, size: number, rnd: () => number) => 
 function canvasTexture(seed: number, draw: Draw): THREE.Texture | null {
   if (typeof document === 'undefined') return null;
 
-  const size = 256;
+  // 512 而不是 256：墙地贴图会铺满画面，256 在 720p 下已经有明显像素块。
+  const size = 512;
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
@@ -34,17 +35,17 @@ export function concreteTexture(): THREE.Texture | null {
     ctx.fillStyle = '#5f666f';
     ctx.fillRect(0, 0, size, size);
 
-    for (let i = 0; i < 26000; i += 1) {
+    for (let i = 0; i < 72000; i += 1) {
       const shade = Math.floor(54 + rnd() * 66);
       ctx.fillStyle = `rgba(${shade},${shade + 3},${shade + 7},${0.04 + rnd() * 0.09})`;
       ctx.fillRect(rnd() * size, rnd() * size, 1 + rnd() * 2, 1 + rnd() * 2);
     }
 
     // 大块斑驳，而不是垂直条纹，避免看起来像木饰面。
-    for (let i = 0; i < 18; i += 1) {
+    for (let i = 0; i < 28; i += 1) {
       const x = rnd() * size;
       const y = rnd() * size;
-      const radius = 18 + rnd() * 54;
+      const radius = 36 + rnd() * 108;
       const tint = rnd() > 0.5 ? 22 : 210;
       const gradient = ctx.createRadialGradient(x, y, 0, x, y, radius);
       gradient.addColorStop(0, `rgba(${tint},${tint + 3},${tint + 6},${0.025 + rnd() * 0.035})`);
@@ -56,7 +57,7 @@ export function concreteTexture(): THREE.Texture | null {
     // 模板缝：横向细线，让墙面读起来像浇筑混凝土。
     ctx.strokeStyle = 'rgba(36,39,44,0.22)';
     ctx.lineWidth = 1;
-    for (const y of [64, 128, 192]) {
+    for (const y of [size * 0.25, size * 0.5, size * 0.75]) {
       ctx.beginPath();
       ctx.moveTo(0, y);
       ctx.lineTo(size, y);
@@ -155,4 +156,32 @@ export function cardboardTexture(): THREE.Texture | null {
   });
   cardboard?.repeat.set(1, 1);
   return cardboard;
+}
+
+let contactShadow: THREE.Texture | null | undefined;
+
+/**
+ * 家具底下的软接触阴影。方向光只解决“有没有影子”，
+ * 接触阴影解决“东西是不是站在地上”——墙角与家具脚尤其明显。
+ */
+export function contactShadowTexture(): THREE.Texture | null {
+  if (contactShadow !== undefined) return contactShadow;
+  contactShadow = canvasTexture(4703, (ctx, size) => {
+    ctx.clearRect(0, 0, size, size);
+    const gradient = ctx.createRadialGradient(
+      size / 2,
+      size / 2,
+      size * 0.06,
+      size / 2,
+      size / 2,
+      size * 0.5
+    );
+    gradient.addColorStop(0, 'rgba(0,0,0,0.62)');
+    gradient.addColorStop(0.55, 'rgba(0,0,0,0.26)');
+    gradient.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = gradient;
+    ctx.fillRect(0, 0, size, size);
+  });
+  contactShadow?.repeat.set(1, 1);
+  return contactShadow;
 }

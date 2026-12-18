@@ -11,6 +11,7 @@ import { smokeBand } from './smokeField';
 import { createStairShaft, SHAFT_LEVEL_H } from './stairShaft';
 import { walkCycleRate } from '../app/movementFeel';
 import { boneDirectionQuaternion, leadGripTarget, leadReachPoint, leadRopeSag, leadSideForLateral, ropeCurvePoints, solveTwoBoneIK } from './armIK';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 
 /**
  * 建筑页的第三人称 3D 视图：整层房间一次性建成实景，当前房间叠加火、烟、
@@ -254,6 +255,86 @@ function flameTexture(): THREE.CanvasTexture {
   return texture;
 }
 
+interface HumanFigure {
+  group: THREE.Group;
+  pivot: THREE.Group;
+  /** 上衣材质：居民按状态改色时改这一份，头发/皮肤不受影响。 */
+  coat: THREE.MeshStandardMaterial;
+  leftArm: THREE.Mesh;
+  rightArm: THREE.Mesh;
+  leftLeg: THREE.Mesh;
+  rightLeg: THREE.Mesh;
+}
+
+/**
+ * 居民/便装玩家的低模人形：胶囊躯干 + 四肢 + 鞋，比单个胶囊更容易读出“人”。
+ * 所有部件共用一份上衣材质，状态变色只改这一处。
+ */
+function createHumanFigure(): HumanFigure {
+  const group = new THREE.Group();
+  const pivot = new THREE.Group();
+  pivot.position.y = 0.95;
+  group.add(pivot);
+
+  const coat = new THREE.MeshStandardMaterial({ color: 0x6fbf9a, roughness: 0.86 });
+  const skin = new THREE.MeshStandardMaterial({ color: 0xd2a184, roughness: 0.8 });
+  const hairMaterial = new THREE.MeshStandardMaterial({ color: 0x2b2320, roughness: 0.95 });
+  const trousers = new THREE.MeshStandardMaterial({ color: 0x39414b, roughness: 0.94 });
+  const shoes = new THREE.MeshStandardMaterial({ color: 0x1b1f24, roughness: 0.9 });
+
+  const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.17, 0.42, 5, 10), coat);
+  torso.position.y = 0.05;
+  torso.scale.z = 0.82;
+  pivot.add(torso);
+
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.155, 14, 12), skin);
+  head.position.y = 0.53;
+  pivot.add(head);
+  const hair = new THREE.Mesh(
+    new THREE.SphereGeometry(0.163, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.58),
+    hairMaterial
+  );
+  hair.position.y = 0.565;
+  hair.scale.z = 1.04;
+  pivot.add(hair);
+
+  const arms: THREE.Mesh[] = [];
+  const legs: THREE.Mesh[] = [];
+  for (const side of [-1, 1]) {
+    const arm = new THREE.Mesh(new THREE.CapsuleGeometry(0.055, 0.38, 4, 8), coat);
+    arm.position.set(side * 0.24, 0.02, 0);
+    arm.rotation.z = side * 0.09;
+    pivot.add(arm);
+    arms.push(arm);
+
+    const leg = new THREE.Mesh(new THREE.CapsuleGeometry(0.07, 0.42, 4, 8), trousers);
+    leg.position.set(side * 0.1, -0.48, 0);
+    pivot.add(leg);
+    legs.push(leg);
+
+    const foot = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.08, 0.24), shoes);
+    foot.position.set(side * 0.1, -0.76, 0.05);
+    pivot.add(foot);
+  }
+
+  group.traverse((object) => {
+    if (object instanceof THREE.Mesh) {
+      object.castShadow = true;
+      object.receiveShadow = true;
+    }
+  });
+
+  return {
+    group,
+    pivot,
+    coat,
+    leftArm: arms[0],
+    rightArm: arms[1],
+    leftLeg: legs[0],
+    rightLeg: legs[1],
+  };
+}
+
 export function createThirdPersonStage(
   canvas: HTMLCanvasElement,
   options: { onPick?: (ndc: { x: number; y: number }) => void } = {}
@@ -276,28 +357,38 @@ export function createThirdPersonStage(
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.18;
+  renderer.toneMappingExposure = 1.1;
   canvas.style.touchAction = 'none';
 
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x06080b);
   scene.fog = new THREE.Fog(0x0b0f14, 13, 30);
 
+  // 环境反射：室内 PBR 材质需要一个可反射的环境，否则金属与哑光面会退化成塑料片。
+  // RoomEnvironment 是纯几何软装环境，体积为零，可以在浏览器里实时烘焙成 PMREM。
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const envTarget = pmrem.fromScene(new RoomEnvironment(), 0.04);
+  scene.environment = envTarget.texture;
+  scene.environmentIntensity = 0.26;
+  pmrem.dispose();
+
   const camera = new THREE.PerspectiveCamera(62, 1, 0.05, 60);
 
-  scene.add(new THREE.HemisphereLight(0xc6d8ea, 0x30251d, 1.9));
-  const keyLight = new THREE.DirectionalLight(0xffe0b8, 2.15);
+  scene.add(new THREE.HemisphereLight(0xc6d8ea, 0x30251d, 0.95));
+  const keyLight = new THREE.DirectionalLight(0xffe0b8, 2.65);
   keyLight.position.set(4.5, 8, 4.5);
   keyLight.castShadow = true;
-  keyLight.shadow.mapSize.set(1024, 1024);
-  keyLight.shadow.camera.left = -7;
-  keyLight.shadow.camera.right = 7;
-  keyLight.shadow.camera.top = 7;
-  keyLight.shadow.camera.bottom = -7;
+  keyLight.shadow.mapSize.set(2048, 2048);
+  keyLight.shadow.camera.left = -8;
+  keyLight.shadow.camera.right = 8;
+  keyLight.shadow.camera.top = 8;
+  keyLight.shadow.camera.bottom = -8;
   keyLight.shadow.camera.near = 0.5;
-  keyLight.shadow.camera.far = 24;
+  keyLight.shadow.camera.far = 26;
+  keyLight.shadow.bias = -0.0004;
+  keyLight.shadow.normalBias = 0.018;
   scene.add(keyLight);
-  const rimLight = new THREE.DirectionalLight(0x7fa8cc, 0.75);
+  const rimLight = new THREE.DirectionalLight(0x7fa8cc, 0.7);
   rimLight.position.set(-5, 4, -4);
   scene.add(rimLight);
   // 角色近景补光：避免消防服和居民外观陷在阴影里。
@@ -819,8 +910,9 @@ export function createThirdPersonStage(
   for (let i = 0; i < 8; i++) {
     const material = new THREE.SpriteMaterial({
       map: flameMap,
-      color: 0xffffff,
+      color: 0xffc07a,
       transparent: true,
+      opacity: 0.72,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
     });
@@ -903,36 +995,15 @@ export function createThirdPersonStage(
   fallback.add(stripe);
   bodyPivot.add(fallback);
 
-  // 居民教学使用独立便装形象，不与消防头盔/空呼共用材质。
-  const residentAvatar = new THREE.Group();
-  const coatMaterial = new THREE.MeshStandardMaterial({ color: 0x8a674c, roughness: 0.92 });
-  const trousersMaterial = new THREE.MeshStandardMaterial({ color: 0x303946, roughness: 0.95 });
-  const skinMaterial = new THREE.MeshStandardMaterial({ color: 0xc99772, roughness: 0.82 });
-  const hairMaterial = new THREE.MeshStandardMaterial({ color: 0x2d241f, roughness: 0.95 });
-  const addResidentPart = (
-    geometry: THREE.BufferGeometry,
-    material: THREE.Material,
-    x: number,
-    y: number,
-    z: number
-  ): THREE.Mesh => {
-    const part = new THREE.Mesh(geometry, material);
-    part.position.set(x, y, z);
-    part.castShadow = true;
-    residentAvatar.add(part);
-    return part;
-  };
-  addResidentPart(new THREE.CapsuleGeometry(0.25, 0.58, 5, 10), coatMaterial, 0, 0.98, 0);
-  const residentHead = addResidentPart(new THREE.SphereGeometry(0.18, 14, 12), skinMaterial, 0, 1.48, 0);
-  const hair = addResidentPart(new THREE.SphereGeometry(0.188, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.55), hairMaterial, 0, 1.53, 0);
-  hair.scale.z = 1.04;
-  const residentArmLeft = addResidentPart(new THREE.CapsuleGeometry(0.07, 0.48, 4, 8), coatMaterial, -0.32, 0.98, 0);
-  const residentArmRight = addResidentPart(new THREE.CapsuleGeometry(0.07, 0.48, 4, 8), coatMaterial, 0.32, 0.98, 0);
-  const residentLegLeft = addResidentPart(new THREE.CapsuleGeometry(0.09, 0.52, 4, 8), trousersMaterial, -0.12, 0.4, 0);
-  const residentLegRight = addResidentPart(new THREE.CapsuleGeometry(0.09, 0.52, 4, 8), trousersMaterial, 0.12, 0.4, 0);
-  residentArmLeft.rotation.z = 0.1;
-  residentArmRight.rotation.z = -0.1;
-  residentAvatar.visible = false;
+  // —— 居民教学使用独立便装形象，不与消防头盔/空呼共用材质 ——
+  const residentFigure = createHumanFigure();
+  residentFigure.coat.color.setHex(0x8a674c);
+  residentFigure.group.visible = false;
+  const residentAvatar = residentFigure.group;
+  const residentArmLeft = residentFigure.leftArm;
+  const residentArmRight = residentFigure.rightArm;
+  const residentLegLeft = residentFigure.leftLeg;
+  const residentLegRight = residentFigure.rightLeg;
   bodyPivot.add(residentAvatar);
 
   const blobShadow = new THREE.Mesh(
@@ -948,17 +1019,14 @@ export function createThirdPersonStage(
   blobShadow.position.y = 0.018;
   playerRoot.add(blobShadow);
 
-  // —— 居民：最多 4 个胶囊，按状态着色 ——
+  // —— 居民：最多 8 个低模人形，按状态着色 ——
   const residentHitMeshes: THREE.Mesh[] = [];
   const residentMeshes = Array.from({ length: 8 }, (_, index) => {
-    const material = new THREE.MeshStandardMaterial({
-      color: 0x6fbf9a,
-      roughness: 0.85,
-    });
-    const mesh = new THREE.Mesh(new THREE.CapsuleGeometry(0.2, 0.7, 6, 10), material);
-    mesh.castShadow = true;
-    mesh.visible = false;
-    roomGroup.add(mesh);
+    const figure = createHumanFigure();
+    figure.group.userData.coat = figure.coat;
+    figure.group.userData.pivot = figure.pivot;
+    figure.group.visible = false;
+    roomGroup.add(figure.group);
     const hit = new THREE.Mesh(
       new THREE.CapsuleGeometry(0.3, 0.85, 4, 8),
       new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false })
@@ -967,7 +1035,7 @@ export function createThirdPersonStage(
     hit.userData.residentIndex = index;
     roomGroup.add(hit);
     residentHitMeshes.push(hit);
-    return mesh;
+    return figure.group;
   });
 
   // —— 场景内救援：已带离居民跟随/背负，不占普通居民标记槽位 ——
@@ -1792,7 +1860,7 @@ export function createThirdPersonStage(
       const gx = entry.index % cols;
       const gy = Math.floor(entry.index / cols);
       const flicker = 0.88 + 0.12 * Math.sin(room.t * 9 + i * 1.7);
-      const scale = (0.55 + entry.cell.fire * 1.5) * flicker;
+      const scale = (0.42 + entry.cell.fire * 1.15) * flicker;
       sprite.visible = true;
       sprite.position.set(
         (gx + 0.5) * CELL_SIZE - ROOM / 2,
@@ -1938,10 +2006,11 @@ export function createThirdPersonStage(
         hit.userData.residentId = marker.id;
         hit.position.set(marker.x, 0.85, marker.z);
       }
-      mesh.position.set(marker.x, 0.24, marker.z);
-      mesh.rotation.z =
-        marker.state === 'unconscious' || marker.state === 'dead' ? Math.PI / 2 : 0;
-      (mesh.material as THREE.MeshStandardMaterial).color.setHex(MARKER_COLORS[marker.state]);
+      mesh.position.set(marker.x, 0, marker.z);
+      const pivot = mesh.userData.pivot as THREE.Object3D | undefined;
+      const down = marker.state === 'unconscious' || marker.state === 'dead';
+      if (pivot) pivot.rotation.z = down ? Math.PI / 2 : 0;
+      (mesh.userData.coat as THREE.MeshStandardMaterial).color.setHex(MARKER_COLORS[marker.state]);
     }
 
     const activeSearchIds = new Set<string>();
