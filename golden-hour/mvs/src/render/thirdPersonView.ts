@@ -1074,21 +1074,32 @@ export function createThirdPersonStage(
   playerRoot.add(bodyPivot);
 
   const fallbackFigure = createHumanFigure();
-  fallbackFigure.coat.color.setHex(0x3f6f5c);
+  fallbackFigure.coat.color.setHex(0x2f5a4c);
   const fallback = fallbackFigure.group;
-  const helmet = new THREE.Mesh(
-    new THREE.SphereGeometry(0.22, 16, 12),
-    new THREE.MeshStandardMaterial({ color: 0xe5b567, roughness: 0.35, metalness: 0.2 })
+  // 头盔用“半球 + 帽檐”，不要整颗球：球盔会让低模人也像不倒翁。
+  const helmetMaterial = new THREE.MeshStandardMaterial({
+    color: 0xe0b055,
+    roughness: 0.35,
+    metalness: 0.2,
+  });
+  const dome = new THREE.Mesh(
+    new THREE.SphereGeometry(0.215, 16, 10, 0, Math.PI * 2, 0, Math.PI * 0.56),
+    helmetMaterial
   );
-  helmet.position.y = 1.45;
-  helmet.castShadow = true;
-  fallback.add(helmet);
+  dome.position.y = 1.52;
+  dome.scale.y = 1.1;
+  dome.castShadow = true;
+  fallback.add(dome);
+  const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.29, 0.31, 0.035, 18), helmetMaterial);
+  brim.position.y = 1.49;
+  brim.castShadow = true;
+  fallback.add(brim);
   const stripe = new THREE.Mesh(
-    new THREE.TorusGeometry(0.22, 0.028, 8, 20),
+    new THREE.TorusGeometry(0.225, 0.026, 8, 20),
     new THREE.MeshStandardMaterial({ color: 0xdfe6ee, emissive: 0x2a2f34 })
   );
   stripe.rotation.x = Math.PI / 2;
-  stripe.position.y = 0.95;
+  stripe.position.y = 0.97;
   fallback.add(stripe);
   bodyPivot.add(fallback);
 
