@@ -235,31 +235,110 @@ function dampAngle(current: number, target: number, rate: number, dt: number): n
 }
 
 function flameTexture(): THREE.CanvasTexture {
+  const size = 128;
   const canvas = document.createElement('canvas');
-  canvas.width = 64;
-  canvas.height = 64;
+  canvas.width = size;
+  canvas.height = size;
   const ctx = canvas.getContext('2d');
   if (ctx) {
-    const grad = ctx.createRadialGradient(32, 40, 2, 32, 34, 30);
-    grad.addColorStop(0, 'rgba(255, 244, 200, 1)');
-    grad.addColorStop(0.32, 'rgba(255, 170, 70, 0.92)');
-    grad.addColorStop(0.68, 'rgba(232, 92, 20, 0.38)');
-    grad.addColorStop(1, 'rgba(170, 36, 0, 0)');
-    ctx.fillStyle = grad;
-    ctx.beginPath();
-    ctx.ellipse(32, 36, 20, 28, 0, 0, Math.PI * 2);
-    ctx.fill();
+    // 三层火舌：外层暗橙、中层橙黄、内层淡黄。都比纯白更耐看，也更像火。
+    const tongues = [
+      { cx: 64, cy: 82, w: 34, h: 58, inner: 'rgba(255,120,32,0.55)', outer: 'rgba(190,52,6,0)' },
+      { cx: 58, cy: 74, w: 26, h: 48, inner: 'rgba(255,168,64,0.62)', outer: 'rgba(220,90,14,0)' },
+      { cx: 69, cy: 68, w: 18, h: 38, inner: 'rgba(255,224,140,0.7)', outer: 'rgba(255,150,50,0)' },
+    ];
+    for (const tongue of tongues) {
+      const grad = ctx.createRadialGradient(
+        tongue.cx,
+        tongue.cy + tongue.h * 0.25,
+        2,
+        tongue.cx,
+        tongue.cy,
+        tongue.h
+      );
+      grad.addColorStop(0, tongue.inner);
+      grad.addColorStop(0.55, tongue.inner);
+      grad.addColorStop(1, tongue.outer);
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.moveTo(tongue.cx, tongue.cy - tongue.h);
+      ctx.bezierCurveTo(
+        tongue.cx + tongue.w,
+        tongue.cy - tongue.h * 0.45,
+        tongue.cx + tongue.w * 0.8,
+        tongue.cy + tongue.h * 0.25,
+        tongue.cx,
+        tongue.cy + tongue.h * 0.35
+      );
+      ctx.bezierCurveTo(
+        tongue.cx - tongue.w * 0.8,
+        tongue.cy + tongue.h * 0.25,
+        tongue.cx - tongue.w,
+        tongue.cy - tongue.h * 0.45,
+        tongue.cx,
+        tongue.cy - tongue.h
+      );
+      ctx.fill();
+    }
   }
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
   return texture;
 }
 
-interface HumanFigure {
-  group: THREE.Group;
+/** 烟气纹理：多层柔和团块 + 边缘淡出，铺在水平烟板上不会出现硬边。 */
+function makeSmokeTexture(): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  ctx.clearRect(0, 0, size, size);
+  let seed = 991;
+  const rnd = (): number => {
+    seed = (seed * 1103515245 + 12345) % 2147483648;
+    return seed / 2147483648;
+  };
+  for (let i = 0; i < 26; i += 1) {
+    const x = rnd() * size;
+    const y = rnd() * size;
+    const r = 26 + rnd() * 58;
+    const grad = ctx.createRadialGradient(x, y, 0, x, y, r);
+    grad.addColorStop(0, `rgba(255,255,255,${0.1 + rnd() * 0.14})`);
+    grad.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  const edge = ctx.createRadialGradient(
+    size / 2,
+    size / 2,
+    size * 0.2,
+    size / 2,
+    size / 2,
+    size * 0.5
+  );
+  edge.addColorStop(0, 'rgba(0,0,0,0)');
+  edge.addColorStop(1, 'rgba(0,0,0,1)');
+  ctx.globalCompositeOperation = 'destination-out';
+  ctx.fillStyle = edge;
+  ctx.fillRect(0, 0, size, size);
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+
+interface HumanFigure {  group: THREE.Group;
   pivot: THREE.Group;
   /** 上衣材质：居民按状态改色时改这一份，头发/皮肤不受影响。 */
   coat: THREE.MeshStandardMaterial;
+  sleeve: THREE.MeshStandardMaterial;
   leftArm: THREE.Mesh;
   rightArm: THREE.Mesh;
   leftLeg: THREE.Mesh;
@@ -277,8 +356,12 @@ function createHumanFigure(): HumanFigure {
   group.add(pivot);
 
   const coat = new THREE.MeshStandardMaterial({ color: 0x6fbf9a, roughness: 0.86 });
+  // 袖子比躯干略深一档，背面看也能分辨手臂轮廓。
+  const sleeve = coat.clone();
+  sleeve.color.multiplyScalar(0.82);
   const skin = new THREE.MeshStandardMaterial({ color: 0xd2a184, roughness: 0.8 });
   const hairMaterial = new THREE.MeshStandardMaterial({ color: 0x2b2320, roughness: 0.95 });
+  const eyeMaterial = new THREE.MeshStandardMaterial({ color: 0x1a1b1f, roughness: 0.5 });
   const trousers = new THREE.MeshStandardMaterial({ color: 0x39414b, roughness: 0.94 });
   const shoes = new THREE.MeshStandardMaterial({ color: 0x1b1f24, roughness: 0.9 });
 
@@ -290,6 +373,15 @@ function createHumanFigure(): HumanFigure {
   const head = new THREE.Mesh(new THREE.SphereGeometry(0.155, 14, 12), skin);
   head.position.y = 0.53;
   pivot.add(head);
+  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.06, 0.09, 10), skin);
+  neck.position.y = 0.4;
+  pivot.add(neck);
+  // 眼睛给正面一个可读的朝向，近看不再是一颗光头球。
+  for (const side of [-1, 1]) {
+    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.018, 8, 6), eyeMaterial);
+    eye.position.set(side * 0.052, 0.555, 0.138);
+    pivot.add(eye);
+  }
   const hair = new THREE.Mesh(
     new THREE.SphereGeometry(0.163, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.58),
     hairMaterial
@@ -301,11 +393,20 @@ function createHumanFigure(): HumanFigure {
   const arms: THREE.Mesh[] = [];
   const legs: THREE.Mesh[] = [];
   for (const side of [-1, 1]) {
-    const arm = new THREE.Mesh(new THREE.CapsuleGeometry(0.055, 0.38, 4, 8), coat);
+    // 肩头与手掌：让手臂有起点和终点，不是两根悬空的管子。
+    const shoulder = new THREE.Mesh(new THREE.SphereGeometry(0.078, 10, 8), coat);
+    shoulder.position.set(side * 0.215, 0.16, 0);
+    pivot.add(shoulder);
+
+    const arm = new THREE.Mesh(new THREE.CapsuleGeometry(0.055, 0.38, 4, 8), sleeve);
     arm.position.set(side * 0.24, 0.02, 0);
     arm.rotation.z = side * 0.09;
     pivot.add(arm);
     arms.push(arm);
+
+    const hand = new THREE.Mesh(new THREE.SphereGeometry(0.052, 10, 8), skin);
+    hand.position.set(side * 0.255, -0.24, 0.01);
+    pivot.add(hand);
 
     const leg = new THREE.Mesh(new THREE.CapsuleGeometry(0.07, 0.42, 4, 8), trousers);
     leg.position.set(side * 0.1, -0.48, 0);
@@ -328,6 +429,7 @@ function createHumanFigure(): HumanFigure {
     group,
     pivot,
     coat,
+    sleeve,
     leftArm: arms[0],
     rightArm: arms[1],
     leftLeg: legs[0],
@@ -357,7 +459,7 @@ export function createThirdPersonStage(
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.1;
+  renderer.toneMappingExposure = 1.14;
   canvas.style.touchAction = 'none';
 
   const scene = new THREE.Scene();
@@ -374,7 +476,7 @@ export function createThirdPersonStage(
 
   const camera = new THREE.PerspectiveCamera(62, 1, 0.05, 60);
 
-  scene.add(new THREE.HemisphereLight(0xc6d8ea, 0x30251d, 0.95));
+  scene.add(new THREE.HemisphereLight(0xc6d8ea, 0x30251d, 1.25));
   const keyLight = new THREE.DirectionalLight(0xffe0b8, 2.65);
   keyLight.position.set(4.5, 8, 4.5);
   keyLight.castShadow = true;
@@ -395,7 +497,7 @@ export function createThirdPersonStage(
   const characterLight = new THREE.PointLight(0xffd9ad, 2.4, 8, 2);
   scene.add(characterLight);
   // 门内/转角的柔和补光：不模拟真实灯具，只保证教学时能看清门口与去路。
-  const fillLight = new THREE.PointLight(0xa9c6e2, 1.15, 9, 2);
+  const fillLight = new THREE.PointLight(0xa9c6e2, 1.5, 10, 2);
   scene.add(fillLight);
 
   /** 普通房间的全部几何；进入楼梯井时整体隐藏。 */
@@ -879,29 +981,36 @@ export function createThirdPersonStage(
   }
 
   // —— 烟层：贴天花板向下压，低姿能把视线留在烟层下方 ——
+  // 用带噪声纹理的水平烟板代替“整块半透明盒体”：盒体会在相机进入时糊满全屏，
+  // 烟板只在头顶形成一层有边缘的烟气，房间不再被冲成一片灰白。
+  const smokeSheetTexture = makeSmokeTexture();
   const smokeBandMaterial = new THREE.MeshBasicMaterial({
-    color: 0xa9b4bf,
+    color: 0xb3bcc6,
+    map: smokeSheetTexture,
     transparent: true,
     opacity: 0,
     depthWrite: false,
-    side: THREE.BackSide,
+    side: THREE.DoubleSide,
   });
   const smokeBandMesh = new THREE.Mesh(
-    new THREE.BoxGeometry(ROOM - 0.12, 1, ROOM - 0.12),
+    new THREE.PlaneGeometry(ROOM - 0.1, ROOM - 0.1),
     smokeBandMaterial
   );
+  smokeBandMesh.rotation.x = -Math.PI / 2;
   roomGroup.add(smokeBandMesh);
   const smokeCapMaterial = new THREE.MeshBasicMaterial({
-    color: 0xc2cad1,
+    color: 0xc7ced6,
+    map: smokeSheetTexture,
     transparent: true,
     opacity: 0,
     depthWrite: false,
-    side: THREE.BackSide,
+    side: THREE.DoubleSide,
   });
   const smokeCapMesh = new THREE.Mesh(
-    new THREE.BoxGeometry(ROOM - 0.16, 1, ROOM - 0.16),
+    new THREE.PlaneGeometry(ROOM - 0.14, ROOM - 0.14),
     smokeCapMaterial
   );
+  smokeCapMesh.rotation.x = -Math.PI / 2;
   roomGroup.add(smokeCapMesh);
 
   // —— 火焰：固定数量的加法混合精灵，按最旺的格子分配 ——
@@ -910,12 +1019,13 @@ export function createThirdPersonStage(
   for (let i = 0; i < 8; i++) {
     const material = new THREE.SpriteMaterial({
       map: flameMap,
-      color: 0xffc07a,
+      color: 0xffffff,
       transparent: true,
-      opacity: 0.72,
+      opacity: 0.86,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
     });
+    material.rotation = ((i * 1.7) % 0.5) - 0.25;
     const sprite = new THREE.Sprite(material);
     sprite.visible = false;
     roomGroup.add(sprite);
@@ -928,26 +1038,20 @@ export function createThirdPersonStage(
   ];
   for (const light of fireLights) roomGroup.add(light);
 
-  // —— 班组队员：低模占位，只在走廊门口接应/等待时出现 ——
+  // —— 班组队员：只在走廊门口接应/等待时出现，同样用低模人形 + 头盔 ——
   const crewRoot = new THREE.Group();
   crewRoot.visible = false;
   scene.add(crewRoot);
   let crewTarget: StageCrew | null = null;
   let crewTime = 0;
-  const crewSuit = new THREE.MeshStandardMaterial({
-    color: 0x4a5f6e,
-    roughness: 0.8,
-    metalness: 0.08,
-  });
-  const crewBody = new THREE.Mesh(new THREE.CapsuleGeometry(0.23, 0.6, 6, 12), crewSuit);
-  crewBody.position.y = 0.78;
-  crewBody.castShadow = true;
-  crewRoot.add(crewBody);
+  const crewFigure = createHumanFigure();
+  crewFigure.coat.color.setHex(0x4a5f6e);
+  crewRoot.add(crewFigure.group);
   const crewHead = new THREE.Mesh(
-    new THREE.SphereGeometry(0.2, 14, 12),
+    new THREE.SphereGeometry(0.205, 14, 12),
     new THREE.MeshStandardMaterial({ color: 0xf0c26a, roughness: 0.4, metalness: 0.15 })
   );
-  crewHead.position.y = 1.4;
+  crewHead.position.y = 1.5;
   crewHead.castShadow = true;
   crewRoot.add(crewHead);
   const crewRingMaterial = new THREE.MeshBasicMaterial({
@@ -962,23 +1066,16 @@ export function createThirdPersonStage(
   crewRing.visible = false;
   crewRoot.add(crewRing);
 
-  // —— 玩家：优先 GLB，失败或未加载完时用胶囊占位 ——
+  // —— 玩家：优先 GLB，失败或未加载完时用低模消防员人形占位 ——
   const playerRoot = new THREE.Group();
   scene.add(playerRoot);
   /** 姿态枢轴：只负责低姿/匍匐的压缩与前倾，不影响玩家朝向。 */
   const bodyPivot = new THREE.Group();
   playerRoot.add(bodyPivot);
 
-  const fallback = new THREE.Group();
-  const suitMaterial = new THREE.MeshStandardMaterial({
-    color: 0x3f6f5c,
-    roughness: 0.78,
-    metalness: 0.08,
-  });
-  const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.24, 0.62, 6, 12), suitMaterial);
-  body.position.y = 0.78;
-  body.castShadow = true;
-  fallback.add(body);
+  const fallbackFigure = createHumanFigure();
+  fallbackFigure.coat.color.setHex(0x3f6f5c);
+  const fallback = fallbackFigure.group;
   const helmet = new THREE.Mesh(
     new THREE.SphereGeometry(0.22, 16, 12),
     new THREE.MeshStandardMaterial({ color: 0xe5b567, roughness: 0.35, metalness: 0.2 })
@@ -987,11 +1084,11 @@ export function createThirdPersonStage(
   helmet.castShadow = true;
   fallback.add(helmet);
   const stripe = new THREE.Mesh(
-    new THREE.TorusGeometry(0.245, 0.03, 8, 20),
+    new THREE.TorusGeometry(0.22, 0.028, 8, 20),
     new THREE.MeshStandardMaterial({ color: 0xdfe6ee, emissive: 0x2a2f34 })
   );
   stripe.rotation.x = Math.PI / 2;
-  stripe.position.y = 0.9;
+  stripe.position.y = 0.95;
   fallback.add(stripe);
   bodyPivot.add(fallback);
 
@@ -1024,6 +1121,7 @@ export function createThirdPersonStage(
   const residentMeshes = Array.from({ length: 8 }, (_, index) => {
     const figure = createHumanFigure();
     figure.group.userData.coat = figure.coat;
+    figure.group.userData.sleeve = figure.sleeve;
     figure.group.userData.pivot = figure.pivot;
     figure.group.visible = false;
     roomGroup.add(figure.group);
@@ -1826,14 +1924,11 @@ export function createThirdPersonStage(
     for (const cell of room.cells) smokeAvg += cell.smoke;
     smokeAvg /= Math.max(1, room.cells.length);
     const band = smokeBand(smokeAvg, WALL_H);
-    smokeBandMesh.scale.y = band.height;
-    smokeBandMesh.position.y = band.bottom + band.height / 2;
-    smokeBandMaterial.opacity = band.opacity;
-    // 贴天花板的一层更浓，俯视时能看出“上面全是烟”。
-    const capHeight = 0.6;
-    smokeCapMesh.scale.y = capHeight;
-    smokeCapMesh.position.y = WALL_H - capHeight / 2;
-    smokeCapMaterial.opacity = band.capOpacity;
+    // 水平烟板：下缘跟随烟层底面，顶面贴天花板；不再用盒体缩放。
+    smokeBandMesh.position.y = Math.max(0.4, band.bottom);
+    smokeBandMaterial.opacity = band.opacity * 0.8;
+    smokeCapMesh.position.y = WALL_H - 0.05;
+    smokeCapMaterial.opacity = band.capOpacity * 0.75;
     smokeBottom = band.bottom;
     if (floorPlan) {
       for (const id of activeShaftIds) {
@@ -2011,6 +2106,8 @@ export function createThirdPersonStage(
       const down = marker.state === 'unconscious' || marker.state === 'dead';
       if (pivot) pivot.rotation.z = down ? Math.PI / 2 : 0;
       (mesh.userData.coat as THREE.MeshStandardMaterial).color.setHex(MARKER_COLORS[marker.state]);
+      const sleeve = mesh.userData.sleeve as THREE.MeshStandardMaterial | undefined;
+      if (sleeve) sleeve.color.setHex(MARKER_COLORS[marker.state]).multiplyScalar(0.82);
     }
 
     const activeSearchIds = new Set<string>();

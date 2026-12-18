@@ -445,14 +445,14 @@ export function createPlant(mats: FurnitureMats): THREE.Group {
 /** 吸顶灯：只有灯罩和发光片，不产生真实光源，负责解释顶光从哪来。 */
 export function createCeilingLamp(mats: FurnitureMats): THREE.Group {
   const group = new THREE.Group();
-  cylinder(group, 0.012, 0.42, mats.dark, 0, 2.48, 0, 8);
-  const shade = new THREE.Mesh(new THREE.ConeGeometry(0.34, 0.2, 24, 1, true), mats.ceramic);
-  shade.position.set(0, 2.3, 0);
+  cylinder(group, 0.01, 0.24, mats.dark, 0, 2.62, 0, 8);
+  const shade = new THREE.Mesh(new THREE.ConeGeometry(0.26, 0.15, 24, 1, true), mats.ceramic);
+  shade.position.set(0, 2.52, 0);
   shade.castShadow = false;
   group.add(shade);
-  const disc = new THREE.Mesh(new THREE.CircleGeometry(0.26, 24), mats.glow);
+  const disc = new THREE.Mesh(new THREE.CircleGeometry(0.19, 24), mats.glow);
   disc.rotation.x = Math.PI / 2;
-  disc.position.set(0, 2.22, 0);
+  disc.position.set(0, 2.46, 0);
   group.add(disc);
   return group;
 }

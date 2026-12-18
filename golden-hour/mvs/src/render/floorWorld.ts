@@ -159,6 +159,7 @@ export function createFloorWorld(
   /** 家具统一走倒角资产与配套材质，避免盒子叠盒子的“灰模感”。 */
   const mats = createFurnitureMaterials();
   const trimMaterial = new THREE.MeshStandardMaterial({ color: 0xb9b2a4, roughness: 0.7, metalness: 0.02 });
+  const paintingMaterial = new THREE.MeshStandardMaterial({ color: 0x6d7f86, roughness: 0.85 });
 
   const addMesh = (
     mesh: THREE.Mesh,
@@ -215,6 +216,8 @@ export function createFloorWorld(
     const half = size / 2 + 0.12;
     const sorted = [...ports].sort((a, b) => a.offset - b.offset);
     let cursor = -half;
+    /** 每面墙最多一幅挂画，避免整墙相框。 */
+    let picturePlaced = false;
 
     /** 墙体朝向房间内侧的方向；踢脚线与门套都贴在这一面。 */
     const inward =
@@ -268,6 +271,60 @@ export function createFloorWorld(
       addMesh(mesh);
       // 落地墙段补踢脚线；门窗上方过梁不补。
       if (y0 === 0) skirting(from, to);
+      // 完整墙面才有资格挂东西；门窗过梁与窗下墙不挂。
+      if (y0 === 0 && y1 >= WALL_H - 0.01 && length > 1.5) {
+        wallDetails(from, to);
+      }
+    };
+
+    /** 墙面小件：插座、挂画。位置按墙段长度推算，避开门窗。 */
+    const wallDetails = (from: number, to: number): void => {
+      const length = to - from;
+      const face = boundary + inward * innerFace;
+      const fixture = (
+        along: number,
+        y: number,
+        w: number,
+        h: number,
+        d: number,
+        material: THREE.Material
+      ): THREE.Mesh => {
+        const mesh = new THREE.Mesh(
+          axis === 'z'
+            ? new THREE.BoxGeometry(d, h, w)
+            : new THREE.BoxGeometry(w, h, d),
+          material
+        );
+        mesh.position.set(
+          axis === 'z' ? face : center + along,
+          y,
+          axis === 'z' ? center + along : face
+        );
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        group.add(mesh);
+        return mesh;
+      };
+
+      // 插座：靠墙脚，每段墙最多两个。
+      fixture(from + length * 0.28, 0.3, 0.086, 0.086, 0.014, mats.ceramic);
+      if (length > 3) fixture(from + length * 0.72, 0.3, 0.086, 0.086, 0.014, mats.ceramic);
+
+      // 挂画：每面墙最多一幅，尺寸随墙段长度收敛。
+      if (length > 2.3 && !picturePlaced) {
+        picturePlaced = true;
+        const pictureWidth = Math.min(0.78, length * 0.32);
+        const pictureHeight = pictureWidth * 0.72;
+        fixture(from + length * 0.62, 1.6, pictureWidth, pictureHeight, 0.03, mats.woodDark);
+        fixture(
+          from + length * 0.62,
+          1.6,
+          pictureWidth - 0.1,
+          pictureHeight - 0.1,
+          0.038,
+          paintingMaterial
+        );
+      }
     };
 
     /** 门洞内侧的门套：两条立边 + 一条上边，遮住墙板断面的毛边。 */
@@ -292,6 +349,22 @@ export function createFloorWorld(
       trimAt(port.offset - port.width / 2 - 0.035, 2.14, 1.07, 0.07);
       trimAt(port.offset + port.width / 2 + 0.035, 2.14, 1.07, 0.07);
       trimAt(port.offset, 0.07, 2.1, port.width + 0.15);
+
+      // 门边开关：进门一伸手就能碰到的高度。
+      const switchAlong = port.offset + port.width / 2 + 0.3;
+      const switchPlate = new THREE.Mesh(
+        axis === 'z'
+          ? new THREE.BoxGeometry(0.018, 0.12, 0.09)
+          : new THREE.BoxGeometry(0.09, 0.12, 0.018),
+        mats.ceramic
+      );
+      switchPlate.position.set(
+        axis === 'z' ? face : center + switchAlong,
+        1.26,
+        axis === 'z' ? center + switchAlong : face
+      );
+      switchPlate.castShadow = true;
+      group.add(switchPlate);
     };
 
     for (const port of sorted) {
@@ -460,9 +533,13 @@ export function createFloorWorld(
       place(createBookshelf(mats), cx + 2.35, cz - 0.3, -Math.PI / 2);
     }
 
-    // 门侧鞋架与角落绿植：低遮挡，不阻挡可行走路径。
+    // 门侧鞋架、角落绿植与顶部补光：低遮挡，不阻挡可行走路径。
     place(createShoeRack(mats), cx - 2.35, cz - 1.95, Math.PI / 2);
     place(createPlant(mats), cx - 2.45, cz + 2.35);
+    // 顶部补光不投影：补房间上部的暗角，让墙不再一半死黑。
+    const ceilingLight = new THREE.PointLight(0xffcf9a, 15, 10, 2);
+    ceilingLight.position.set(cx, 2.42, cz);
+    group.add(ceilingLight);
   };
 
   for (const room of plan.rooms) {
