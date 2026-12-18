@@ -20,6 +20,7 @@ const evidence: RescueLabEvidence = {
 beforeEach(() => {
   document.body.innerHTML = '<div id="root"></div><div id="residents"></div>';
   document.head.innerHTML = '';
+  window.localStorage.clear();
 });
 
 describe('救援实验结局面板', () => {
@@ -37,11 +38,12 @@ describe('救援实验结局面板', () => {
       evidence,
     });
     const items = rescueLabReviewItems(result, evidence);
-    expect(items).toHaveLength(4);
+    expect(items).toHaveLength(5);
     expect(items.some((item) => item.title.includes('空气：剩余 42%'))).toBe(true);
     expect(items.some((item) => item.title.includes('低姿通过：4 秒'))).toBe(true);
     expect(items.some((item) => item.title.includes('完成 1 个'))).toBe(true);
     expect(items.some((item) => item.title.includes('救援：完成一次门口交接'))).toBe(true);
+    expect(items.some((item) => item.title.includes('过程分'))).toBe(true);
   });
 
   it('显示救出/失去/等待、空气与三个回溯按钮，并按节点禁用', () => {
@@ -71,6 +73,9 @@ describe('救援实验结局面板', () => {
     expect(outcome.textContent).toContain('失去 1');
     expect(outcome.textContent).toContain('等待 0');
     expect(outcome.textContent).toContain('剩余空气 20%');
+    expect(outcome.textContent).toContain('过程分');
+    expect(outcome.querySelector('[data-lab-model]')).not.toBeNull();
+    expect(outcome.textContent).toContain('教学刻度');
     const first = outcome.querySelector<HTMLButtonElement>('[data-lab-result-checkpoint="firstRescue"]')!;
     const second = outcome.querySelector<HTMLButtonElement>('[data-lab-result-checkpoint="secondRescue"]')!;
     expect(first.disabled).toBe(true);
@@ -212,6 +217,41 @@ describe('救援实验结局面板', () => {
     expect(outcome.querySelectorAll('.rescue-lab-skill[data-status="mastered"]')).toHaveLength(5);
     expect(outcome.textContent).toContain('熟练');
     expect(outcome.textContent).toContain('门控与开门判断');
+  });
+
+  it('变式标签在局内与复盘可见，结局面板可换一个局面', () => {
+    const root = document.getElementById('root')!;
+    const onVariantRestart = vi.fn();
+    const panel = createRescueLabPanel(document, root, {
+      residentList: document.getElementById('residents')!,
+      onRestore: vi.fn(),
+      onRestart: vi.fn(),
+      onVariantRestart,
+    });
+    panel.update({ guidance: '继续', variant: '变式 B · 走廊已有烟' });
+    const line = root.querySelector<HTMLElement>('[data-rescue-lab-variant]')!;
+    expect(line.hidden).toBe(false);
+    expect(line.textContent).toContain('走廊已有烟');
+    panel.update({ guidance: '继续' });
+    expect(line.hidden).toBe(true);
+
+    const evidenceWithVariant: RescueLabEvidence = { ...evidence, labVariant: 'smoky' };
+    const result = evaluateRescueLab({
+      elapsed: 60,
+      air: 0.5,
+      downed: false,
+      residents: [
+        { id: 'a', health: 1, dead: false, rescued: true, escorted: false, hidden: false },
+      ],
+      evidence: evidenceWithVariant,
+    });
+    panel.showResult(result, evidenceWithVariant, 60, 0.5, emptyRescueLabCheckpoints());
+    const outcome = document.getElementById('rescue-lab-outcome')!;
+    expect(outcome.textContent).toContain('变式 B');
+    expect(outcome.textContent).toContain('变式进度 1/4');
+    expect(outcome.textContent).toContain('变式：');
+    outcome.querySelector<HTMLButtonElement>('[data-lab-result-restart]')!.click();
+    expect(onVariantRestart).toHaveBeenCalledTimes(1);
   });
 
   it('班组状态与接应按钮只在可下达时出现', () => {

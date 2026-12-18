@@ -6,6 +6,8 @@ import { labFlowReview } from './rescueLabFlow';
 import { labRadioReview } from './rescueLabRadio';
 import { labCrewHoldReview, labCrewOrderReview } from './rescueLabCrew';
 import { labMisconceptions, labSkills, type LabSkill } from './rescueLabCompetency';
+import { labVariantById, labVariantReview } from './rescueLabVariant';
+import { labProcessScore, labScoreReview, type LabProcessScore } from './rescueLabScore';
 
 export interface RescueLabResident {
   id: string;
@@ -46,6 +48,8 @@ export interface RescueLabEvidence {
   crewCloseOrders?: number;
   crewSearches?: number;
   crewUncertain?: string[];
+  /** 本局变式 id；旧检查点或旧链接没有这个字段。 */
+  labVariant?: string;
   firstConfirmAt: number | null;
   secondConfirmAt: number | null;
 }
@@ -76,6 +80,8 @@ export interface RescueLabResult {
   review: RescueLabReviewItem[];
   /** 能力画像：本局证据对应到的能力状态。 */
   competencies: LabSkill[];
+  /** 过程分：只按本局动作与证据计算。 */
+  score: LabProcessScore;
 }
 
 export function evaluateRescueLab(input: RescueLabInput): RescueLabResult {
@@ -85,6 +91,7 @@ export function evaluateRescueLab(input: RescueLabInput): RescueLabResult {
   const waiting = residents.length - rescued - lost;
   const review = buildReview(input, rescued);
   const competencies = labSkills(input.evidence);
+  const score = labProcessScore(input.evidence);
 
   if (input.downed) {
     return {
@@ -96,6 +103,7 @@ export function evaluateRescueLab(input: RescueLabInput): RescueLabResult {
       waiting,
       review,
       competencies,
+      score,
     };
   }
   if (residents.length > 0 && rescued === residents.length) {
@@ -108,6 +116,7 @@ export function evaluateRescueLab(input: RescueLabInput): RescueLabResult {
       waiting,
       review,
       competencies,
+      score,
     };
   }
   if (residents.length > 0 && lost === residents.length) {
@@ -120,6 +129,7 @@ export function evaluateRescueLab(input: RescueLabInput): RescueLabResult {
       waiting,
       review,
       competencies,
+      score,
     };
   }
   if (waiting === 0 && lost > 0) {
@@ -132,6 +142,7 @@ export function evaluateRescueLab(input: RescueLabInput): RescueLabResult {
       waiting,
       review,
       competencies,
+      score,
     };
   }
   return {
@@ -143,6 +154,7 @@ export function evaluateRescueLab(input: RescueLabInput): RescueLabResult {
     waiting,
     review,
     competencies,
+    score,
   };
 }
 
@@ -245,6 +257,12 @@ function buildReview(input: RescueLabInput, rescued: number): RescueLabReviewIte
       tone: 'info',
     });
   }
+
+  const variant = labVariantById(input.evidence.labVariant);
+  if (variant) items.push(labVariantReview(variant));
+
+  items.push(labScoreReview(labProcessScore(input.evidence)));
+
   return items;
 }
 

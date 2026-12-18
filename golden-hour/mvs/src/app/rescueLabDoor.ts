@@ -89,15 +89,15 @@ export function labDoorFlash(state: LabDoorState): LabDoorFlash {
 /** 门上实时提示；开门后不再显示。 */
 export function labDoorText(state: LabDoorState): string {
   if (state.open) return '';
+  // 已经打湿过的门板优先提示“可以开门”，避免冷却后仍显示“建议先打湿”。
+  if (state.wet >= LAB_DOOR_SAFE_WET) return '202 门板：已打湿冷却 · 可以开门';
   if (state.level === 'hot') {
     return `202 门板：烫手 · 回燃风险 ${Math.round(state.risk * 100)}% · 按 2 换水枪，按住 F 冷却`;
   }
   if (state.level === 'warm') {
     return '202 门板：温热 · 建议先打湿再开门';
   }
-  return state.wet >= LAB_DOOR_SAFE_WET
-    ? '202 门板：已打湿冷却 · 可以开门'
-    : '202 门板：温度正常 · 可以开门';
+  return '202 门板：温度正常 · 可以开门';
 }
 
 /** 复盘里的门控结论；把“开没开门、门烫不烫、有没有降温”讲清楚。 */

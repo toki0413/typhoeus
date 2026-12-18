@@ -249,6 +249,17 @@ describe('202 救援实验结局', () => {
     expect(item?.body).toContain('代劳不等于确认');
     expect(item?.tone).toBe('info');
   });
+
+  it('复盘带上本局变式说明', () => {
+    const result = evaluateRescueLab({
+      elapsed: 60, air: 0.4, downed: false,
+      residents: [resident('a', { rescued: true })],
+      evidence: { ...evidence, labVariant: 'deep' },
+    });
+    const item = result.review.find((entry) => entry.title.includes('变式'));
+    expect(item?.title).toContain('居民更靠里');
+    expect(item?.body).toContain('规则');
+  });
 });
 
 describe('现场目标提示', () => {

@@ -310,25 +310,16 @@ if (stage3d) {
       labCrew: isRescueLab
         ? { ...labCrew, handoffs: labEvidence.crewHandoffs ?? labCrew.handoffs, visual: labCrewVisual() }
         : null,
-      /** 守门复盘事实：关门次数、门内关闭时长与回门冷却等待。 */
-      labHold: isRescueLab
-        ? {
-            used: Boolean(labEvidence.crewHoldUsed),
-            closedCount: labEvidence.crewHoldClosedCount ?? 0,
-            closedSeconds: +(labEvidence.crewHoldClosedSeconds ?? 0).toFixed(2),
-            reopenDelay: +(labEvidence.crewReopenDelay ?? 0).toFixed(2),
-            waiting: +labCrewWait.toFixed(2),
-          }
-        : null,
-      /** 班组指令回执与复盘事实：完成的关门/搜索次数、无法确认的扇区。 */
-      labOrders: isRescueLab
-        ? {
-            closeOrders: labEvidence.crewCloseOrders ?? 0,
-            searches: labEvidence.crewSearches ?? 0,
-            uncertain: [...(labEvidence.crewUncertain ?? [])],
-            receipt: labCrewReceipt && labElapsed < labCrewReceiptUntil ? labCrewReceipt : '',
-          }
-        : null,
+      /** 守门复盘事实与班组指令回执；拼装放在运行时，避免撑大主包。 */
+      labHold:
+        isRescueLab && labRuntime ? labRuntime.labHoldDebug(labEvidence, labCrewWait) : null,
+      labOrders:
+        isRescueLab && labRuntime
+          ? labRuntime.labOrdersDebug(
+              labEvidence,
+              labCrewReceipt && labElapsed < labCrewReceiptUntil ? labCrewReceipt : ''
+            )
+          : null,
     }),
   };
 }
@@ -372,7 +363,7 @@ const perfMode = params.get('perf') === '1';
 const seedParam = Number(params.get('seed'));
 const seed = daily
   ? Number(new Date().toISOString().slice(0, 10).replace(/-/g, ''))
-  : isLesson || isRescueLab
+  : isLesson
     ? 1
     : Number.isFinite(seedParam) && seedParam > 0
       ? Math.floor(seedParam)
@@ -704,6 +695,9 @@ function setLabCrewReceipt(text: string, seconds = 6): void {
   labCrewReceipt = text;
   labCrewReceiptUntil = labElapsed + seconds;
 }
+/** 变式局：同一规则换开局条件；只应用一次，避免重复改现场。 */
+let labVariantApplied = false;
+let labVariantLine = '';
 
 function labFeedbackResident(item: ResidentState): RescueLabFeedbackResident {
   return {
@@ -925,8 +919,12 @@ function restoreLabCheckpoint(kind: RescueLabCheckpointKind): void {
   addLog(`已回到${kind === 'door' ? '开门前' : kind === 'firstRescue' ? '第一次救援前' : '第二次救援前'}。`, 'ok');
 }
 
-function restartRescueLab(): void {
-  window.location.assign('./building.html?scenario=202-rescue');
+function restartRescueLab(variant = false): void {
+  window.location.assign(
+    variant
+      ? `./building.html?scenario=202-rescue&seed=${seed + 1}`
+      : './building.html?scenario=202-rescue'
+  );
 }
 
 function showRescueLabResult(): void {
@@ -1862,17 +1860,6 @@ function toggleLabCrewHold(): void {
   updateHud();
 }
 
-/** 班组空闲时才接受新指令；烟量过高时连门口都无法靠近。 */
-function labCrewCommandable(): boolean {
-  if (!labRuntime) return false;
-  return !labRuntime.labCrewBusy(labCrew);
-}
-
-function labCrewSmokeBlocked(): boolean {
-  if (!labRuntime) return false;
-  return labRuntime.labCorridorSmoke(def.building).smoke >= labRuntime.LAB_CREW_SMOKE_LIMIT;
-}
-
 /** 把按需加载模块里的指令文案落到日志、字幕与面板回执上。 */
 function applyLabCrewMessage(message: LabCrewMessage): void {
   addLog(message.log, message.tone);
@@ -1880,16 +1867,15 @@ function applyLabCrewMessage(message: LabCrewMessage): void {
   if (message.receipt) setLabCrewReceipt(message.receipt);
 }
 
-/** 指令：班组去把 202 门关上，完成后由无线电回执。 */
+/** 班组空闲时才接受新指令；烟量过高时连门口都无法靠近。 */
 function orderLabCrewClose(): void {
   if (!isRescueLab || !labRuntime) return;
-  const reason = !labCrewCommandable()
-    ? 'busy'
-    : !roomOf(LAB_ROOM).openings.door.open
-      ? 'closed'
-      : labCrewSmokeBlocked()
-        ? 'smoke'
-        : 'accepted';
+  const reason = labRuntime.labCrewOrderReason('close', {
+    busy: labRuntime.labCrewBusy(labCrew),
+    doorOpen: roomOf(LAB_ROOM).openings.door.open,
+    smoke: labRuntime.labCorridorSmoke(def.building).smoke,
+    missed: 0,
+  });
   applyLabCrewMessage(labRuntime.labCrewCommandMessage('close', reason));
   if (reason !== 'accepted') return;
   labCrew = labRuntime.orderLabCrewClose(labCrew);
@@ -1901,15 +1887,12 @@ function orderLabCrewClose(): void {
 function orderLabCrewSearch(): void {
   if (!isRescueLab || !labRuntime) return;
   const missed = labRuntime.labSectorCoverage(lessonSearchedPoints).missed;
-  const reason = !labCrewCommandable()
-    ? 'busy'
-    : missed.length === 0
-      ? 'no-target'
-      : !roomOf(LAB_ROOM).openings.door.open
-        ? 'door-closed'
-        : labCrewSmokeBlocked()
-          ? 'smoke'
-          : 'accepted';
+  const reason = labRuntime.labCrewOrderReason('search', {
+    busy: labRuntime.labCrewBusy(labCrew),
+    doorOpen: roomOf(LAB_ROOM).openings.door.open,
+    smoke: labRuntime.labCorridorSmoke(def.building).smoke,
+    missed: missed.length,
+  });
   applyLabCrewMessage(labRuntime.labCrewCommandMessage('search', reason, missed.length));
   if (reason !== 'accepted') return;
   labCrew = labRuntime.orderLabCrewSearch(labCrew, missed.length);
@@ -1932,31 +1915,16 @@ function stepLabFlow(dt: number): void {
 function completeLabCrewSearch(): void {
   if (!labRuntime || !crowd) return;
   const missed = labRuntime.labSectorCoverage(lessonSearchedPoints).missed;
-  const uncertain: LabSector[] = [];
-  const confirmed: LabSector[] = [];
-  for (const sector of missed) {
-    const hidden = crowd.residents.some(
-      (item) =>
-        item.hidden &&
-        !item.dead &&
-        !item.rescued &&
-        Math.hypot(item.x - sector.x, item.z - sector.z) <= sector.radius
-    );
-    (hidden ? uncertain : confirmed).push(sector);
-  }
-  for (const sector of confirmed) lessonSearchedPoints.add(sector.id);
+  const outcome = labRuntime.labCrewSearchOutcome(missed, crowd.residents);
+  for (const id of outcome.confirmed) lessonSearchedPoints.add(id);
   labEvidence.crewSearches = (labEvidence.crewSearches ?? 0) + 1;
+  const labels = (ids: string[]) =>
+    missed.filter((sector) => ids.includes(sector.id)).map((sector) => sector.blind);
+  const uncertain = labels(outcome.uncertain);
   if (uncertain.length > 0) {
-    labEvidence.crewUncertain = [
-      ...new Set([...(labEvidence.crewUncertain ?? []), ...uncertain.map((sector) => sector.blind)]),
-    ];
+    labEvidence.crewUncertain = [...new Set([...(labEvidence.crewUncertain ?? []), ...uncertain])];
   }
-  applyLabCrewMessage(
-    labRuntime.labCrewSearchReport(
-      confirmed.map((sector) => sector.blind),
-      uncertain.map((sector) => sector.blind)
-    )
-  );
+  applyLabCrewMessage(labRuntime.labCrewSearchReport(labels(outcome.confirmed), uncertain));
   updateHud();
 }
 
@@ -2054,7 +2022,7 @@ function orderLabCrew(): void {
 
 /** 班组在走廊里的可见位置：待命/受阻在楼梯口，接应时移到 202 门口。 */
 function labCrewVisual(): { x: number; z: number; visible: boolean; waiting: boolean } | null {
-  if (!isRescueLab || currentRoom !== LAB_CORRIDOR || !floorPlan) return null;
+  if (!isRescueLab || !labRuntime || currentRoom !== LAB_CORRIDOR || !floorPlan) return null;
   const plan = floorPlan.byId[LAB_CORRIDOR];
   const doorLink = lab202Link();
   const stairLink = def.building.links.find(
@@ -2070,13 +2038,9 @@ function labCrewVisual(): { x: number; z: number; visible: boolean; waiting: boo
   const doorEntry = portIn(doorLink);
   const stairEntry = portIn(stairLink);
   if (!doorEntry || !stairEntry) return null;
-  const point =
-    labCrew.phase === 'relay' ||
-    labCrew.phase === 'closing' ||
-    labCrew.phase === 'searching' ||
-    labCrew.hold.active
-      ? entryPoint(plan, doorEntry, 1.1)
-      : entryPoint(plan, stairEntry, 1.2);
+  const point = labRuntime.labCrewAtDoor(labCrew)
+    ? entryPoint(plan, doorEntry, 1.1)
+    : entryPoint(plan, stairEntry, 1.2);
   return {
     x: point.x,
     z: point.z,
@@ -2737,11 +2701,22 @@ if (isRescueLab) {
   const actionRoot = document.getElementById('lesson-actions');
   void loadRescueLabRuntime().then((runtime) => {
     resetLabFeedbackBaseline();
+    if (!labVariantApplied && crowd) {
+      const variant = runtime.applyLabVariantForSeed(seed, {
+        corridor: roomOf(LAB_CORRIDOR),
+        door: roomOf(LAB_ROOM).openings.door,
+        residents: crowd.residents,
+      });
+      labEvidence.labVariant = variant.id;
+      labVariantLine = variant.label;
+      labVariantApplied = true;
+    }
     if (actionRoot && !labPanel) {
       labPanel = runtime.createRescueLabPanel(document, actionRoot, {
         residentList: out.residents,
         onRestore: restoreLabCheckpoint,
         onRestart: restartRescueLab,
+        onVariantRestart: () => restartRescueLab(true),
         onCrewOrder: orderLabCrew,
         onCrewHold: toggleLabCrewHold,
         onCrewClose: orderLabCrewClose,
@@ -5555,7 +5530,9 @@ function updateHud(): void {
         !labRuntime.labCrewBusy(labCrew) && roomOf(LAB_ROOM).openings.door.open,
       crewSearchAvailable:
         !labRuntime.labCrewBusy(labCrew) &&
+        roomOf(LAB_ROOM).openings.door.open &&
         labRuntime.labSectorCoverage(lessonSearchedPoints).missed.length > 0,
+      variant: labVariantLine || undefined,
     });
     if (
       !labDoorWarned &&

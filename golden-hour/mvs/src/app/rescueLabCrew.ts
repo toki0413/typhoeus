@@ -3,7 +3,7 @@
  * 走廊烟量过高时队员会被烟阻挡，必须先把门关上控烟；这与门控、回燃共用同一套现场条件。
  */
 
-import type { RescueLabReviewItem } from './rescueLab';
+import type { RescueLabEvidence, RescueLabReviewItem } from './rescueLab';
 
 export type LabCrewPhase =
   | 'idle'
@@ -356,6 +356,26 @@ export interface LabCrewMessage {
   receipt?: string;
 }
 
+/** 指令条件判定：忙碌、门态、烟量与目标数决定接受还是拒绝。 */
+export function labCrewOrderReason(
+  command: LabCrewCommand,
+  input: { busy: boolean; doorOpen: boolean; smoke: number; missed: number }
+):
+  | 'accepted'
+  | 'busy'
+  | 'closed'
+  | 'no-target'
+  | 'door-closed'
+  | 'smoke' {
+  if (input.busy) return 'busy';
+  if (command === 'close' && !input.doorOpen) return 'closed';
+  if (command === 'search') {
+    if (input.missed <= 0) return 'no-target';
+    if (!input.doorOpen) return 'door-closed';
+  }
+  return input.smoke >= LAB_CREW_SMOKE_LIMIT ? 'smoke' : 'accepted';
+}
+
 /** 下达指令时的接受/拒绝理由。 */
 export function labCrewCommandMessage(
   command: LabCrewCommand,
@@ -439,4 +459,54 @@ export function labCrewCloseReport(alreadyClosed = false): LabCrewMessage {
         caption: '班组回报：202 门已关闭。',
         receipt: '202 门已关闭。',
       };
+}
+
+/** 班组是否在 202 门口（接应、关门、搜索或守门）；渲染层据此决定站姿位置。 */
+export function labCrewAtDoor(state: LabCrewState): boolean {
+  return (
+    state.phase === 'relay' ||
+    state.phase === 'closing' ||
+    state.phase === 'searching' ||
+    state.hold.active
+  );
+}
+
+/** 验证接口用的守门证据快照；放在运行时，避免建筑主包重复拼装。 */
+export function labHoldDebug(evidence: RescueLabEvidence, waiting: number) {  return {
+    used: Boolean(evidence.crewHoldUsed),
+    closedCount: evidence.crewHoldClosedCount ?? 0,
+    closedSeconds: +(evidence.crewHoldClosedSeconds ?? 0).toFixed(2),
+    reopenDelay: +(evidence.crewReopenDelay ?? 0).toFixed(2),
+    waiting: +waiting.toFixed(2),
+  };
+}
+
+/** 验证接口用的指令回执快照。 */
+export function labOrdersDebug(evidence: RescueLabEvidence, receipt: string) {
+  return {
+    closeOrders: evidence.crewCloseOrders ?? 0,
+    searches: evidence.crewSearches ?? 0,
+    uncertain: [...(evidence.crewUncertain ?? [])],
+    receipt,
+  };
+}
+
+/** 班组搜索判定：遮挡处有隐藏且未救出的居民时，只能标记为“无法确认”。 */
+export function labCrewSearchOutcome(
+  sectors: Array<{ id: string; x: number; z: number; radius: number }>,
+  residents: Array<{ x: number; z: number; hidden: boolean; dead: boolean; rescued: boolean }>
+): { confirmed: string[]; uncertain: string[] } {
+  const confirmed: string[] = [];
+  const uncertain: string[] = [];
+  for (const sector of sectors) {
+    const blocked = residents.some(
+      (item) =>
+        item.hidden &&
+        !item.dead &&
+        !item.rescued &&
+        Math.hypot(item.x - sector.x, item.z - sector.z) <= sector.radius
+    );
+    (blocked ? uncertain : confirmed).push(sector.id);
+  }
+  return { confirmed, uncertain };
 }

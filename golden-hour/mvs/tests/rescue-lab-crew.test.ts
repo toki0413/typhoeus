@@ -9,6 +9,7 @@ import {
   labCrewBusy,
   labCrewHoldLabel,
   labCrewText,
+  labCrewOrderReason,
   orderLabCrewClose,
   orderLabCrewRelay,
   orderLabCrewSearch,
@@ -121,5 +122,16 @@ describe('202 班组接应', () => {
     expect(idle.phase).toBe('idle');
     expect(labCrewBusy(idle)).toBe(false);
     expect(orderLabCrewSearch(createLabCrewState(), 0).phase).toBe('idle');
+  });
+
+  it('指令条件按忙碌、门态、烟量与目标数给出拒绝理由', () => {
+    const open = { busy: false, doorOpen: true, smoke: 0.2, missed: 2 };
+    expect(labCrewOrderReason('close', open)).toBe('accepted');
+    expect(labCrewOrderReason('close', { ...open, busy: true })).toBe('busy');
+    expect(labCrewOrderReason('close', { ...open, doorOpen: false })).toBe('closed');
+    expect(labCrewOrderReason('close', { ...open, smoke: 0.5 })).toBe('smoke');
+    expect(labCrewOrderReason('search', { ...open, missed: 0 })).toBe('no-target');
+    expect(labCrewOrderReason('search', { ...open, doorOpen: false })).toBe('door-closed');
+    expect(labCrewOrderReason('search', { ...open, smoke: 0.5 })).toBe('smoke');
   });
 });
