@@ -215,12 +215,16 @@
       }
       button:hover { background: rgba(255, 255, 255, 0.11); }
       button:active { transform: translateY(1px); }
-      button.primary {
+      button.primary, a.primary {
         background: linear-gradient(180deg, var(--accent-strong), #cf9c4e);
         border-color: transparent; color: #1a1408;
         box-shadow: 0 8px 22px rgba(229, 181, 103, 0.22);
       }
-      button.primary:hover { background: linear-gradient(180deg, #f7d18d, #d7a251); }
+      a.primary {
+        display: inline-flex; align-items: center; min-height: 44px; padding: 10px 18px;
+        border-radius: 8px; font-weight: 700; text-decoration: none; letter-spacing: 0.02em;
+      }
+      button.primary:hover, a.primary:hover { background: linear-gradient(180deg, #f7d18d, #d7a251); }
       .lesson-entry-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 290px)); gap: 12px; margin-top: 26px; }
       .lesson-entry {
         display: grid; gap: 8px; padding: 16px 18px; min-height: 92px;
